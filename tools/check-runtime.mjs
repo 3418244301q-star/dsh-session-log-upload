@@ -7,7 +7,7 @@
  *
  *   node tools/check-runtime.mjs
  */
-import { apply } from '../index.js';
+import { apply, __internals } from '../index.js';
 
 const results = [];
 function check(label, pass, detail = '') {
@@ -174,6 +174,18 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   check('non-official session uploads once', requests.length === 1, `requests=${requests.length}`);
   const log = requests[0]?.dsh_session_log;
   check('payload is dsh_session_log v1', log?.version === 1 && log?.sessionFormatVersion === 4, `version=${log?.version}`);
+  {
+    const env = __internals.hostEnvironment('0.3.0-rc.2');
+    check(
+      '0.3.0-rc.2 payload would carry host environment facts',
+      env?.appVersion === '0.3.0-rc.2'
+        && env?.osName === (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform)
+        && env?.appArch === process.arch
+        && typeof env?.osVersion === 'string',
+      JSON.stringify(env),
+    );
+    check('old cores keep the old envelope without environment', __internals.hostEnvironment('0.2.2-rc.5') === undefined && log?.environment === undefined, JSON.stringify(log?.environment));
+  }
   check('payload covers seq -1..3', log?.afterSeq === -1 && log?.throughSeq === 3, `after=${log?.afterSeq} through=${log?.throughSeq}`);
   check('payload carries all 4 events', log?.events?.length === 4, `events=${log?.events?.length}`);
   const accepted = session.appended.filter((a) => a.type === 'session-log-deepseek/delivery-accepted');
@@ -362,6 +374,43 @@ const post = (route, options = {}) => {
     const route = routes.find((r) => r.path === '/__dsh-session-log-upload/status');
     const res = await post(route, { method: 'GET' });
     check('the status route is fenced too', res.status === 401 && res.json.code === 'admission', JSON.stringify(res.json));
+  }
+
+  // 0.3.0-rc.2 的 admit()：返回 {rejection} 拒绝 / {peer} 放行
+  {
+    const { session } = makeSession({ id: 'session-fence-admit-deny' });
+    const connection = { admit: () => ({ rejection: 401 }) };
+    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(routes[0]);
+    check('connection.admit rejection is honoured', res.status === 401 && res.json.code === 'admission', JSON.stringify(res.json));
+    check('an admit-rejected request uploads nothing', requests.length === 0, `requests=${requests.length}`);
+  }
+  {
+    const { session } = makeSession({ id: 'session-fence-admit-allow' });
+    const connection = { admit: () => ({ peer: { id: 'browser-peer' } }) };
+    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(routes[0]);
+    check('connection.admit acceptance still uploads', res.json.code === 'uploaded' && requests.length === 1, JSON.stringify(res.json));
+  }
+  // 路由层（WebServer auth）已经给出 Peer 时，不再重复调用 admit
+  {
+    const { session } = makeSession({ id: 'session-fence-peer-given' });
+    const connection = { admit: () => { throw new Error('must not be asked twice'); } };
+    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = fakeRes();
+    await routes[0].handler(
+      { method: 'POST', headers: { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080', 'x-dsh-sync': '1' } },
+      res,
+      { id: 'browser-peer' },
+    );
+    const json = JSON.parse(res.state.body || '{}');
+    check('a route-admitted Peer skips the fence re-check', json.code === 'uploaded' && requests.length === 1, JSON.stringify(json));
+  }
+  // 两条路由都显式要求认证（0.3.0-rc.2 取消默认放行依赖）
+  {
+    const { session } = makeSession({ id: 'session-fence-auth-field' });
+    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    check('both routes declare auth: required', routes.length === 2 && routes.every((r) => r.auth === 'required'), JSON.stringify(routes.map((r) => r.auth)));
   }
 }
 

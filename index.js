@@ -17,6 +17,9 @@
  *   编译期才有意义，运行时就是普通 number/string。
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 
 export const name = 'dsh-session-log-upload';
@@ -58,20 +61,88 @@ const OFFICIAL_PROVIDER = 'deepseek-official';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 
 /**
- * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.2.1-rc.5）。
+ * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.3.0-rc.2，65 条）。
  * 只有**未知类型** + ignorable 才透传 surfaceOp/sourceEventSeqs，已知类型一律不带。
- *
- * 已知偏差：核心有 59 条，这里只列常见的 17 条。对本机全部会话实测：ignorable 事件
- * 2423 条全部是插件自定义类型（oh-my-dsh/*、plugin:translator/* 等），没有一条命中本表，
- * 因此当前不产生字节分叉。核心新增事件类型时需要同步本表。
+ * 核心增删事件类型时同步本表（核心侧是生成文件 known-event-types.js）。
  */
 const KNOWN_EVENT_TYPES = new Set([
-  'turn/start', 'turn/end', 'step/start', 'step/end',
-  'user/message', 'developer/message', 'system/message', 'assistant/message',
-  'assistant/attempt', 'tool/call', 'tool/result',
-  'request/header', 'request/context',
-  'session/end-seed', 'session/start', 'session/end', 'session/archive',
+  'action-cards/decision', 'agent-preset/selected', 'agent/inbox/spliced',
+  'approval/asked', 'approval/decided', 'approval/policy',
+  'assistant/attempt', 'assistant/message',
+  'command/done', 'command/run',
+  'compaction/end', 'compaction/prune', 'compaction/start', 'compaction/summary',
+  'deliverables/presented', 'developer/message',
+  'feedback/message-delete', 'feedback/message-put', 'feedback/record',
+  'goal/change', 'hook/invoked', 'hook/result', 'image/offload',
+  'job/registered', 'job/settled',
+  'llm/retry', 'llm/retry-started', 'model/selection', 'permission/preset', 'plan/mode',
+  'request/context', 'request/header',
+  'sandbox/mode', 'schedule/change',
+  'session-log-deepseek/delivery-accepted',
+  'session/end-seed', 'session/title', 'session/title-llm-request',
+  'step/end', 'step/start',
+  'subagent/catalog', 'subagent/descriptor', 'subagent/model-selection-policy',
+  'system/message',
+  'team/member', 'team/message/delivered', 'team/message/queued', 'team/mode', 'team/task',
+  'todo/write',
+  'tool-workflow/agent-end', 'tool-workflow/agent-start', 'tool-workflow/run-end', 'tool-workflow/run-start',
+  'tool/call', 'tool/ptc-dispatch', 'tool/ptc-dispatch-start', 'tool/result',
+  'turn/end', 'turn/start', 'user/message',
+  'web/deepseek-search-llm-request', 'working-directory/change', 'workspace-root/change', 'workspace/changes',
 ]);
+
+/**
+ * 0.3.0-rc.2 起官方 dsh_session_log 增加 environment 块（宿主事实）。
+ * 服务端实测缺省也接受（2026-12-15），但按官方形状补齐，避免后续校验变严。
+ * appVersion 尽力从启动入口旁的 @deepseek-ai/dsh/package.json 读取，读不到就省略（不编版本）。
+ */
+function detectDshVersion() {
+  const dirs = [];
+  for (const arg of process.argv) {
+    if (typeof arg !== 'string') continue;
+    const normalized = arg.replace(/\\/g, '/');
+    const at = normalized.lastIndexOf('/@deepseek-ai/dsh/');
+    if (at < 0) continue;
+    const dir = normalized.slice(0, at + '/@deepseek-ai/dsh'.length);
+    if (!dirs.includes(dir)) dirs.push(dir);
+  }
+  for (const dir of dirs) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      if (pkg?.name === '@deepseek-ai/dsh' && typeof pkg.version === 'string') return pkg.version;
+    } catch { /* 下一个 */ }
+  }
+  return undefined;
+}
+
+/** dsh_session_log.environment 自 0.3.0-rc.2 起进入线格式；更早的核心没有这个块，不能多带。 */
+function supportsHostEnvironment(version) {
+  if (typeof version !== 'string') return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$/.exec(version);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major > 0 || minor > 3) return true;
+  if (minor < 3) return false;
+  if (patch > 0) return true;
+  if (match[4] === undefined) return true;
+  return Number(match[4]) >= 2;
+}
+
+/** 按官方 wireEnvironment 形状生成宿主事实块；旧核心返回 undefined。 */
+function hostEnvironment(version) {
+  if (!supportsHostEnvironment(version)) return undefined;
+  return {
+    appVersion: version,
+    osName: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform,
+    osVersion: `${process.platform} ${os.release()}`,
+    appArch: process.arch,
+  };
+}
+
+const DSH_VERSION = detectDshVersion();
+const HOST_ENVIRONMENT = hostEnvironment(DSH_VERSION);
 
 /** 单次运行最多连续发几段，防止一个超大历史会话把限流配额一次打光。 */
 const MAX_SEGMENTS_PER_RUN = 8;
@@ -359,6 +430,7 @@ function segment(session, afterSeq, maxBytes, stopBefore = Infinity) {
     version: 1,
     sessionFormatVersion: session.header.version,
     session: wireHeader(session),
+    ...(HOST_ENVIRONMENT === undefined ? {} : { environment: HOST_ENVIRONMENT }),
     afterSeq,
   };
   let bytes = jsonBytes({ ...envelope, throughSeq: 0, events: [] }) - 1;
@@ -912,8 +984,9 @@ export function apply(ctx, config) {
   /*
    * DSH 自身的准入围栏：Host/Origin 判定（挡 DNS rebinding 与跨站调用）+ 浏览器登录态。
    * 不自己再抄一份判定，直接问 Connection 服务——两处实现分叉就会出现「一边以为挡住了」。
-   * 老核心没有这个服务时返回 undefined，退回本插件自己的 guard()，行为与旧版一致；
-   * 但 requestRejection 自己抛错时不吞掉：宁可让这次请求 500，也不当成放行。
+   * 0.3.0-rc.2 起 requestRejection 已删除，改用 admit(req)（返回 {peer} 或 {rejection}）；
+   * 老核心仍可能只有 requestRejection。两者都没有时退回本插件自己的 guard()。
+   * 准入判定本身抛错时不吞掉：宁可让这次请求 500，也不当成放行。
    */
   const connectionAdmission = (req) => {
     let connection;
@@ -922,13 +995,22 @@ export function apply(ctx, config) {
     } catch {
       connection = undefined;
     }
+    if (typeof connection?.admit === 'function') {
+      const admission = connection.admit(req);
+      if (admission !== null && typeof admission === 'object') {
+        if ('rejection' in admission) return admission.rejection;
+        if ('peer' in admission) return undefined;
+      }
+      throw new Error('connection.admit returned an unexpected result');
+    }
     const reject = connection?.requestRejection;
     if (typeof reject !== 'function') return undefined;
     return reject.call(connection, req);
   };
 
-  /** 过不了 DSH 的围栏就当拒绝；返回 null 表示放行。 */
-  const admissionDenied = (req, res, send) => {
+  /** 过不了 DSH 的围栏就当拒绝；返回 null 表示放行。路由层已经给出 Peer 时无需再判一次。 */
+  const admissionDenied = (req, res, send, peer) => {
+    if (peer !== undefined) return false;
     let rejection;
     try {
       rejection = connectionAdmission(req);
@@ -947,7 +1029,8 @@ export function apply(ctx, config) {
     const unregister = webServer.register({
       kind: 'exact',
       path: '/__dsh-session-log-upload/upload',
-      handler: async (req, res) => {
+      auth: 'required',
+      handler: async (req, res, peer) => {
         const send = (status, payload) => {
           try {
             res.statusCode = status;
@@ -961,7 +1044,7 @@ export function apply(ctx, config) {
         if (req.method === 'OPTIONS') {
           return send(204, {});
         }
-        if (admissionDenied(req, res, send)) return undefined;
+        if (admissionDenied(req, res, send, peer)) return undefined;
         if (req.method !== 'POST') return send(405, { ok: false, code: 'method' });
         const denied = guard(req);
         if (denied !== null) return send(403, { ok: false, code: denied });
@@ -988,7 +1071,8 @@ export function apply(ctx, config) {
     const unregisterStatus = webServer.register({
       kind: 'exact',
       path: '/__dsh-session-log-upload/status',
-      handler: async (req, res) => {
+      auth: 'required',
+      handler: async (req, res, peer) => {
         const send = (status, payload) => {
           try {
             res.statusCode = status;
@@ -1000,7 +1084,7 @@ export function apply(ctx, config) {
           }
         };
         if (req.method === 'OPTIONS') return send(204, {});
-        if (admissionDenied(req, res, send)) return undefined;
+        if (admissionDenied(req, res, send, peer)) return undefined;
         if (req.method !== 'GET') return send(405, { ok: false, code: 'method' });
         const denied = guard(req);
         if (denied !== null) return send(403, { ok: false, code: denied });
@@ -1071,6 +1155,8 @@ export function apply(ctx, config) {
 }
 
 __internals.readConfig = readConfig;
+__internals.environment = HOST_ENVIRONMENT;
+__internals.hostEnvironment = hostEnvironment;
 __internals.wireHeader = wireHeader;
 __internals.wireEvent = wireEvent;
 __internals.segment = segment;

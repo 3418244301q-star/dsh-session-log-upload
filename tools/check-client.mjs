@@ -118,8 +118,11 @@ const form = {
   },
 };
 let registered = null;
+const bySlot = new Map();
 const injectedInto = [];
 let servedFor = null;
+const MODERN_SLOT = 'settings.general.group.data.item';
+const LEGACY_SLOT = 'settings.general.item';
 const ctx = {
   effect(fn) {
     const dispose = fn();
@@ -141,18 +144,32 @@ const ctx = {
       return () => {};
     },
     register: (options, component) => {
-      registered = { options, component };
+      bySlot.set(options.name, { options, component });
+      if (options.name === MODERN_SLOT) registered = { options, component };
       return () => {};
     },
+    spec: (name) => (name === MODERN_SLOT ? {} : undefined),
+    subscribe: () => () => {},
   },
 };
 
 mod.apply(ctx);
 
 check('waits for the Host config to be served', servedFor?.[0] === 'dsh-session-log-upload', JSON.stringify(servedFor));
-check('registers into settings.general.item', injectedInto.includes('settings.general.item'), JSON.stringify(injectedInto));
+check('registers into the 0.3 data-group slot', injectedInto.includes(MODERN_SLOT), JSON.stringify(injectedInto));
+check('also registers the legacy fallback slot', injectedInto.includes(LEGACY_SLOT), JSON.stringify(injectedInto));
 check('row id is the package namespace', registered?.options.id === 'dsh-session-log-upload', registered?.options.id);
 check('row sits right below the official row (order 91)', registered?.options.order === 91, String(registered?.options.order));
+{
+  const legacyEntry = bySlot.get(LEGACY_SLOT);
+  check('legacy fallback keeps id and order 91', legacyEntry?.options.id === 'dsh-session-log-upload' && legacyEntry?.options.order === 91, JSON.stringify(legacyEntry?.options));
+  const legacyFace = legacyEntry?.options.inject();
+  const modernState = legacyFace?.hooks?.modern;
+  check('legacy fallback sees the modern slot via hooks', modernState?.getSnapshot?.() === true && typeof modernState?.subscribe === 'function');
+  check('legacy fallback renders null while the modern slot exists', legacyEntry?.component({ useModern: (selector) => selector(true) }) === null);
+  const shown = legacyEntry?.component({ useModern: (selector) => selector(false) });
+  check('legacy fallback renders on old cores without the modern slot', shown !== null && typeof shown === 'object');
+}
 
 const face = registered.options.inject();
 

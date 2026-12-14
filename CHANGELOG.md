@@ -6,7 +6,7 @@
 下方早期条目中的旧名与本地路径属于当时的记录，未回改。
 **规格来源**：`D:\dsh\3\SPEC-跨渠道会话日志上传.md`
 **首次实现**：2026-11-04
-**当前版本**：1.2.0
+**当前版本**：1.3.0
 
 ---
 
@@ -52,6 +52,7 @@
 | 1.1.8 | 11-15 | 适配 DSH 0.2.2-rc.3（内核依赖面零变化）；tag 标注固定带核心版本；删掉 README 里写死对账数字 |
 | 1.1.9 | 11-16 | 两条 HTTP 路由改用 DSH 自己的准入围栏（`connection.requestRejection`），失败关闭 |
 | 1.2.0 | 11-19 | 适配 DSH 0.2.2-rc.5（依赖面逐条核过，仍零改动）；版本号按用户要求跨到小版本 |
+| 1.3.0 | 12-15 | 适配 DSH 0.3.0-rc.2：`engines.dsh` 移到顶层、准入改用 `admit()`、设置行迁到「数据管理」分组（旧插槽回退）、补 `environment` 块 |
 
 ---
 
@@ -912,6 +913,39 @@ client **56/56**（确认只写一个键、再开一次还会问、关不弹、�
 
 ---
 
+## 1.3.0 — 适配 DSH 0.3.0-rc.2
+
+在隔离环境（`D:\dsh\1\temp\dsh-rc2` + 复制出来的 `dsh-home-rc2sync`，未动 `~/.dsh` 与桌面 profile）
+里对着 0.3.0-rc.2 实测，先复核再改代码。以下四件事都是「不报错但会静默失效」的：
+
+1. **`engines.dsh` 声明位置错了**：核心（0.2.2-rc.5 与 0.3.0-rc.2 的 `dsh-app-boot`）和插件市场
+   都读**顶层** `engines.dsh`，并统一用 `includePrerelease: true`；写在 `dsh.engines.dsh` 从未被读取，
+   原来的 `check-compat.mjs` 也查错了字段、还用了 `includePrerelease: false`（对 0.3.0-rc.2 会假红）。
+   已迁到顶层，范围分段：`>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.2 <0.4.0-0`；
+   `verifiedCoreVersion` 改为 `0.3.0-rc.2`，并新增 `verifiedCoreVersions: [0.2.2-rc.5, 0.3.0-rc.2]`；
+   `check-compat.mjs` 改读顶层、改 `includePrerelease: true`，支持 `DSH_CORE_DIR`（目录形态核心）。
+2. **`connection.requestRejection` 在 0.3.0-rc.2 已删除**：围栏代码探测旧方法失败后静默退回
+   自有 `guard()`。运行中的路由仍由 WebServer 默认 `auth: 'required'` + Connection 来源策略挡住
+   （实测：无 cookie 401、跨 Origin 403），但显式围栏实际空了。已改为优先 `connection.admit(req)`
+   （`{rejection}` 拒绝、`{peer}` 放行），旧核心回退 `requestRejection`；两条路由显式声明
+   `auth: 'required'`，路由层已给 Peer 时不重复调用；`admit` 抛错或返回意外形状仍失败关闭（500）。
+3. **设置行插槽迁移**：0.3.0-rc.2 官方会话日志行移到 `settings.general.group.data.item`（order 90，
+   「数据管理」分组），旧 `settings.general.item` 仍保留为兼容入口。插件双挂：新插槽主注册（order 91），
+   旧插槽作回退，旧入口组件在新插槽存在时返回 null（用公开的 `ctx.slots.spec` / `subscribe` + hooks，
+   不用内部 `specDynamic`/`subscribeDeclaration`）。0.2.2 上只有旧插槽，仍显示。
+4. **线格式新增 `environment` 块**：官方 0.3.0-rc.2 的 `dsh_session_log` 多了 `environment`
+   （`appVersion`/`osName`/`osVersion`/`appArch`）。实测 DeepSeek 服务端带与不带都返回 200，
+   但仍按官方形状补齐，并**仅对 >= 0.3.0-rc.2 的核心**发送（旧核心没有该块，保持逐字节对账）。
+   同时把本地 `KNOWN_EVENT_TYPES` 从 17 条陈旧副本更新为 0.3.0-rc.2 的 65 条官方清单
+   （`check-core-parity.mjs` 支持目录核心、`await prepare()`、`hostname` 与 rc2 新增 import stub）。
+
+### 对账
+
+- `check-core-parity`：0.2.2-rc.5 与 0.3.0-rc.2 各 23 会话 × 4 档 = 92 组，0 错误 0 差异（含 environment 块）。
+- `check-runtime` 72/72、`check-client` 68/68、`check-compat` 10/10（两个核心各跑一次）、
+  `check-envelope` 23 会话 0 差异。
+- 隔离宿主实测：插件加载；带 cookie `/status` 200；无 cookie 401；跨 Origin 403；缺 `x-dsh-sync` 403。
+
 ## 1.2.0 — 适配 DSH 0.2.2-rc.5
 
 宿主从 `0.2.2-rc.3` 升到 `0.2.2-rc.5`。**运行代码仍然一行没改**，要跟的只有元数据与文档。
@@ -1274,10 +1308,10 @@ parity 220/220、envelope 55 会话 0 差异、`check-docs` 通过。
 | 脚本 | 作用 | 现在的状态 |
 |---|---|---|
 | `tools/check-core-parity.mjs` | 从 `app.asar` 取出核心包原样跑，与本插件逐字节对账 | 本机会话数 × 4 档，**`mismatches` 必须为 0**（不写死会话数） |
-| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、并发、重试、卸载、状态端点、准入围栏） | **65/65** |
-| `tools/check-client.mjs` | 假 `__ModuleLoader__` 里跑设置页控件：结果提示、每次开启的确认、写失败、无 key 提醒 | **63/63** |
+| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、并发、重试、卸载、状态端点、准入围栏） | **72/72** |
+| `tools/check-client.mjs` | 假 `__ModuleLoader__` 里跑设置页控件：结果提示、每次开启的确认、写失败、无 key 提醒 | **68/68** |
 | `tools/check-package.mjs` | 跑 `npm pack --dry-run`，核 `files` 有没有漏掉对外产物（位图）、有没有混入内部文件 | **12/12** |
-| `tools/check-compat.mjs` | 拿装机核心核 `engines.dsh`、声明的 `verifiedCoreVersion`、客户端契约串（并报归属包） | **10/10** |
+| `tools/check-compat.mjs` | 拿装机核心核顶层 `engines.dsh`、已验证核心清单、客户端契约串（并报归属包） | **10/10** |
 | `tools/check-envelope.mjs` | 分段/水位的回归护栏（与 `tools/reference/` 比对，读真实日志） | 0 差异；0 会话时 exit 2 |
 | `tools/check-version.mjs` | `package.json`、CHANGELOG 抬头与总表、git 标签三处是否同一版本 | **5/5** |
 | `tools/check-docs.mjs` | 跑上面七个套件，与上面这张表比对数字 | 文档数字与实测一致 |

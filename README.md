@@ -106,9 +106,11 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
   **升级 DSH 核心后必须先跑它**：它绑定安装路径与核心包名，stub 也可能失效，
   不跑就会安静地继续通过（或直接报 NOT FOUND）。安装位置不同用 `DSH_ASAR` 指定。
 - `tools/check-compat.mjs` 盯的是两类**不会报错的失效**：
-  1. `engines.dsh` 不匹配装机核心（预发布 semver 的 tuple 规则，漏了只是从市场筛选中消失）；
+  1. 核心实际读取的**顶层** `engines.dsh` 不匹配当前核心（按核心同样用
+     `includePrerelease: true` 计算；`dsh.engines.dsh` 不会被读取）；
   2. 客户端契约串消失。它用真的 semver 计算，找不到 semver 时 **exit 2 而不是跳过**——
-     自己写个近似实现正是这个 bug 的来源。`DSH_SEMVER` 可指定 semver 包目录。
+     自己写个近似实现正是这个 bug 的来源。`DSH_SEMVER` 可指定 semver 包目录；
+     `DSH_CORE_DIR` 可指向隔离环境里的核心目录（如 `D:/dsh/1/temp/dsh-rc2`）而不读 `app.asar`。
 - **核对客户端契约时别只扫 shell bundle**：`settings.general.item`、`configForms` 在
   运行时分发的客户端插件包（`dsh-client-ui-settings-general` 等）里，
   `dsh-web-frontend` 的 shell bundle 里搜不到。只扫 shell 会得到假阴性。
@@ -124,31 +126,28 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
 
 | 依赖 | 声明 | 说明 |
 |---|---|---|
-| DSH 本体 | `dsh.engines.dsh: ">=0.2.1-rc.3 <0.2.2-0 \|\| >=0.2.2-rc.1"` | 市场据此做兼容筛选；本机实测 0.2.2-rc.5（逐字节对账 mismatches 为 0） |
+| DSH 本体 | 顶层 `engines.dsh: ">=0.2.1-rc.3 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.3.0-0 \|\| >=0.3.0-rc.2 <0.4.0-0"` | 核心与市场据此做兼容筛选；已验证 0.2.2-rc.5 与 0.3.0-rc.2（两者逐字节对账 mismatches 为 0） |
 | `@deepseek-ai/schemastery` | `peerDependencies: ^3.18.4`（仓库里另列 `devDependencies`） | 官方包按惯例声明为 peer（避免消费者装出第二份）；用到 `.volatile()`，该 API 3.18.2 才有，旧版会报 `...volatile is not a function`。**代价**：`index.js` 顶部是静态 `import`，peer 不满足时插件不是降级，而是**整个不加载**（见下节） |
 | 客户端注入 | `dsh-client-locale`、`dsh-client-ui-settings` | 宿主缺少时设置行不出现，**且不报错** |
 
-#### 预发布版本的 semver 盲区（每次 DSH 进新预发布都要看一眼）
+#### `engines.dsh` 的位置与预发布匹配
 
-`engines.dsh` 写的是 `>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.1`（0.2.2-rc.1 起补的第二个分支）。
-node-semver 只有在范围里存在「major.minor.patch 完全相同、且自身带预发布标签」的比较符时才放行
-预发布版本，所以：
+核心的 `evaluatePluginCompatibility`（0.2.2-rc.5 与 0.3.0-rc.2 相同）和插件市场都读**顶层**
+`engines.dsh`，并统一用 `semver.satisfies(version, range, { includePrerelease: true })`。
+`dsh.engines.dsh` 不会被任何核心/市场代码读取（0.2.2 之前的旧式写法，已迁走）。
+
+当前范围按内核版本线分段：
 
 | 宿主版本 | 匹配 | 原因 |
 |---|---|---|
-| `0.2.1-rc.5` | ✅ | 范围里有 `0.2.1` tuple 上的预发布比较符 |
-| `0.2.2-rc.1` / `-rc.3` / `-rc.5` | ✅ | 第二个分支 `>=0.2.2-rc.1` 正好落在该 tuple 上，同 tuple 内不用再改 |
-| `0.2.2`（正式版） | ✅ | 正式版不受这条规则限制 |
+| `0.2.1-rc.3`…`0.2.1` | ✅ | 第一段 `>=0.2.1-rc.3 <0.2.2-0` |
+| `0.2.2-rc.1` / `-rc.5` / `0.2.2` | ✅ | 第二段 `>=0.2.2-rc.1 <0.3.0-0`（`includePrerelease` 下预发布也参与） |
+| `0.3.0-rc.2` 及之后的 0.3.x | ✅ | 第三段 `>=0.3.0-rc.2 <0.4.0-0`（验证从 rc.2 开始，rc.1 不在内） |
+| `0.4.0-*` / `1.0.0-*` | ❌ | 每段都有上界，未知未来版本不会被误报为兼容 |
 
-被排除的后果不是报错，而是**从市场的兼容筛选里静默消失**——本机日志、安装界面都不会提示。
-
-**维护动作**：DSH 每次进新的预发布 minor，把 `dsh.engines.dsh` 改成覆盖该 tuple 的形式，例如
-
-```json
-"engines": { "dsh": ">=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.1" }
-```
-
-任何有限写法只覆盖到下一档，所以这不是一劳永逸的，得跟着宿主预发布节奏走。
+**维护动作**：DSH 进新的 minor 预发布时，给 `package.json` **顶层** `engines.dsh` 追加一段，
+例如进入 `0.4.0-rc.1` 时追加 `|| >=0.4.0-rc.1 <0.5.0-0`，并更新 `dsh.verifiedCoreVersion`
+与 `dsh.verifiedCoreVersions`（当前核心必须不在列会被 check-compat 拦下）。
 
 ## 与同类插件的差异（有意为之）
 
@@ -196,12 +195,16 @@ node-semver 只有在范围里存在「major.minor.patch 完全相同、且自�
   这是这一档唯一的入口。
 - `turn/end` 的 `forked` 收尾不触发上传：那是 fork 子会话加载继承段时的合成收尾；
   极端情况下若它正好是最后一条，要等启动扫描或手动点击。
-- 两条路由（`POST …/upload`、`GET …/status`）都先过 **DSH 自己的准入围栏**
-  `ctx.connection.requestRejection(req)`——Host/Origin 判定挡 DNS rebinding 与跨站调用，
-  浏览器登录态再挡一层；过不了就原样返回它给的状态码（`code: "admission"`）。
-  之后才是本插件自己的 `guard()`（自定义头 + Origin/Host 比对）。
+- 两条路由（`POST …/upload`、`GET …/status`）都显式声明 `auth: 'required'`，并先过
+  **DSH 自己的准入围栏**——0.3.0-rc.2 起调用 `ctx.connection.admit(req)`（返回 `{rejection}` 时
+  原样返回它给的状态码，`{peer}` 时放行），老核心退回 `requestRejection(req)`：
+  Host/Origin 判定挡 DNS rebinding 与跨站调用，浏览器登录态再挡一层；
+  路由层已经传入 Peer 时不重复调用。之后才是本插件自己的 `guard()`（自定义头 + Origin/Host 比对）。
   老核心没有 `connection` 服务时退回只跑 `guard()`；围栏自己抛错则**失败关闭**（500），不当放行。
   仍未防守的：同机进程直接伪造头——这里防的是网页，不是本机进程。
+- 设置行在 0.3.0-rc.2 起注册到「数据管理」分组的 `settings.general.group.data.item`
+  （order 91，紧跟官方会话日志行 order 90）；旧核心的 `settings.general.item` 保留为兼容回退，
+  新版插槽存在时旧入口返回 null，不会显示两次。
 
 ## 安装
 

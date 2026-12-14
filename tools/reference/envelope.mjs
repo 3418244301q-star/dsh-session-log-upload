@@ -34,6 +34,33 @@ export function wireHeader(header, inheritedEventCount) {
   return out;
 }
 
+/** 核心 KNOWN_SESSION_EVENT_TYPES 的副本（@deepseek-ai/dsh-session 0.3.0-rc.2，65 条）。 */
+const KNOWN_EVENT_TYPES = new Set([
+  'action-cards/decision', 'agent-preset/selected', 'agent/inbox/spliced',
+  'approval/asked', 'approval/decided', 'approval/policy',
+  'assistant/attempt', 'assistant/message',
+  'command/done', 'command/run',
+  'compaction/end', 'compaction/prune', 'compaction/start', 'compaction/summary',
+  'deliverables/presented', 'developer/message',
+  'feedback/message-delete', 'feedback/message-put', 'feedback/record',
+  'goal/change', 'hook/invoked', 'hook/result', 'image/offload',
+  'job/registered', 'job/settled',
+  'llm/retry', 'llm/retry-started', 'model/selection', 'permission/preset', 'plan/mode',
+  'request/context', 'request/header',
+  'sandbox/mode', 'schedule/change',
+  'session-log-deepseek/delivery-accepted',
+  'session/end-seed', 'session/title', 'session/title-llm-request',
+  'step/end', 'step/start',
+  'subagent/catalog', 'subagent/descriptor', 'subagent/model-selection-policy',
+  'system/message',
+  'team/member', 'team/message/delivered', 'team/message/queued', 'team/mode', 'team/task',
+  'todo/write',
+  'tool-workflow/agent-end', 'tool-workflow/agent-start', 'tool-workflow/run-end', 'tool-workflow/run-start',
+  'tool/call', 'tool/ptc-dispatch', 'tool/ptc-dispatch-start', 'tool/result',
+  'turn/end', 'turn/start', 'user/message',
+  'web/deepseek-search-llm-request', 'working-directory/change', 'workspace-root/change', 'workspace/changes',
+]);
+
 /** surfaceOp 只有 append 是字符串，替换展开成 {op,startSeq,endSeq} 的数值对象。 */
 function wireSurfaceOp(op) {
   if (op === 'append') return op;
@@ -66,9 +93,8 @@ export function wireEvent(event) {
       return { ...common, type: event.type, surfaceOp: wireSurfaceOp(event.surfaceOp) };
     default:
       // 未知类型 + ignorable：核心会把插件的自定义 surfaceOp 原样透传（不展开成对象）。
-      // 核心用 KNOWN_SESSION_EVENT_TYPES 判断"已知类型"，这里以 ignorable 作为近似，
-      // 差异只影响插件自定义事件，不影响标准会话事件。
-      if (event.ignorable === true) {
+      // 已知类型（核心 known-event-types.js，0.3.0-rc.2 共 65 条）一律不带。
+      if (!KNOWN_EVENT_TYPES.has(event.type) && event.ignorable === true) {
         const out = { ...common, type: event.type };
         if (event.surfaceOp !== undefined) out.surfaceOp = event.surfaceOp;
         if (event.sourceEventSeqs !== undefined) out.sourceEventSeqs = event.sourceEventSeqs.map(Number);
@@ -96,12 +122,13 @@ export function jsonBytes(value) {
  *
  * @returns {{envelope: object|null, bytes: number, blockedSeq: number|null}}
  */
-export function segmentEnvelope({ header, inheritedEventCount, events, afterSeq, maxBytes = DEFAULT_MAX_BYTES }) {
+export function segmentEnvelope({ header, inheritedEventCount, events, afterSeq, environment, maxBytes = DEFAULT_MAX_BYTES }) {
   const session = wireHeader(header, inheritedEventCount);
   const envelope = {
     version: 1,
     sessionFormatVersion: header.version,
     session,
+    ...(environment === undefined ? {} : { environment }),
     afterSeq: Number(afterSeq),
   };
 

@@ -535,6 +535,22 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null, row, modal);
     }
 
+    /*
+     * 0.2.2：官方行在 settings.general.item（「偏好」组），本行 order 91 紧跟其后。
+     * 0.3.0-rc.2：官方行移到 settings.general.group.data.item（「数据管理」组），
+     * 旧插槽仍保留为兼容入口。两个插槽都挂：新版插槽存在时旧插槽的入口返回 null，
+     * 避免重复；旧核心没有新版插槽，就只由旧插槽显示。
+     */
+    const MODERN_SLOT = 'settings.general.group.data.item';
+    const LEGACY_SLOT = 'settings.general.item';
+
+    function LegacySettingsRow(props) {
+      const useModern = props.useModern;
+      const modern = typeof useModern === 'function' ? useModern((value) => value) : false;
+      if (modern) return null;
+      return h(SettingsRow, props);
+    }
+
     const inject = ['slots', 'locale', 'configForms'];
 
     function apply(ctx) {
@@ -550,14 +566,48 @@ window.__ModuleLoader__.load({
         setEnabled: (enabled) => form.set('enabled', enabled),
       });
 
+      /* 新版设置行插槽是否存在：用公开的 spec()/subscribe()，声明变化可触发重渲染。 */
+      const modernSlotStore = {
+        getSnapshot: () => {
+          try {
+            return ctx.slots.spec(MODERN_SLOT) !== undefined;
+          } catch {
+            return false;
+          }
+        },
+        subscribe: (listener) => {
+          try {
+            return ctx.slots.subscribe(MODERN_SLOT, listener);
+          } catch {
+            return () => {};
+          }
+        },
+      };
+
       // 等 Host 把这条 entry 的 Config 服务出来再挂行，避免配置还没就绪时渲染出空控件。
-      ctx.effect(() => ctx.configForms.whileServed([namespace], () => ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-        name: 'settings.general.item',
-        id: namespace,
-        order: 91,
-        locale,
-        inject: face,
-      }, SettingsRow))));
+      ctx.effect(() => ctx.configForms.whileServed([namespace], () => {
+        const offModern = ctx.slots.inject(MODERN_SLOT, () => ctx.slots.register({
+          name: MODERN_SLOT,
+          id: namespace,
+          order: 91,
+          locale,
+          inject: face,
+        }, SettingsRow));
+        const offLegacy = ctx.slots.inject(LEGACY_SLOT, () => ctx.slots.register({
+          name: LEGACY_SLOT,
+          id: namespace,
+          order: 91,
+          locale,
+          inject: () => {
+            const base = face();
+            return { ...base, hooks: { ...base.hooks, modern: modernSlotStore } };
+          },
+        }, LegacySettingsRow));
+        return () => {
+          if (typeof offModern === 'function') offModern();
+          if (typeof offLegacy === 'function') offLegacy();
+        };
+      }));
     }
 
     return { inject, apply };

@@ -49,6 +49,7 @@ for (const file of files) {
     inheritedEventCount: session.inheritedEventCount,
     events: pendingEvents(events, after),
     afterSeq: after,
+    environment: __internals.environment,
   });
   const mine = __internals.segment(session, after, 8 * 1024 * 1024);
 
