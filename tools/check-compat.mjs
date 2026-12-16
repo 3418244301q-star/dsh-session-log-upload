@@ -154,6 +154,39 @@ if (semver === null) {
 let bad = 0;
 let checks_declared = false;
 
+/* ── 1a. 范围边界自检：别让兼容探测器把没验过的版本算进来，也别漏掉已验的 ──
+ * 上界必须写成 <0.4.0-0。只写 <0.4.0 时，核心的 includePrerelease:true 会把 0.4.0-rc.1
+ * 也算成匹配（假阳性）；少写一个 0.3.x 段则已验版本会静默消失（假阴性）。
+ * 以后真的支持 0.4.x 时，改 engines.dsh 的同时改这张表，让边界变化被显式审查。 */
+const BOUNDARIES = [
+  ['0.2.1-rc.2', false],
+  ['0.2.1-rc.3', true],
+  ['0.2.2-rc.1', true],
+  ['0.2.2', true],
+  ['0.3.0-rc.1', false],
+  ['0.3.0-rc.2', true],
+  ['0.3.0-rc.3', true],
+  ['0.3.0', true],
+  ['0.3.1-rc.1', true],
+  ['0.4.0-rc.1', false],
+  ['0.4.0', false],
+];
+const boundaries = BOUNDARIES.map(([version, expected]) => ({
+  version,
+  expected,
+  actual: semver.satisfies(version, range, { includePrerelease: true }),
+}));
+const boundariesOk = boundaries.filter((item) => item.actual === item.expected).length;
+if (boundariesOk !== boundaries.length) {
+  bad += 1;
+  console.error(`FAIL  engines.dsh 范围边界与声明不符 ${boundariesOk}/${boundaries.length}`);
+  for (const item of boundaries.filter((x) => x.actual !== x.expected)) {
+    console.error(`      ${item.version} 应为${item.expected ? '匹配' : '不匹配'}，实际${item.actual ? '匹配' : '不匹配'}`);
+  }
+} else {
+  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（0.3.0-rc.3 匹配；0.4.0-rc.1 / 0.4.0 不匹配）`);
+}
+
 /* ── 1. engines.dsh 对装机核心（核心用 includePrerelease: true） ── */
 const matches = semver.satisfies(coreVersion, range, { includePrerelease: true });
 if (!matches) {
@@ -215,5 +248,5 @@ if (missing.length > 0) {
 console.log(`engines           ${coreVersion} ${matches ? '匹配' : '不匹配'} ${range}`);
 const declaredLabel = [declared, ...declaredList.filter((v) => v !== declared)].filter(Boolean).join(' / ') || '(缺失)';
 console.log(`core version      已验证 ${declaredLabel} · 当前核心 ${coreVersion} ${checks_declared ? '在列' : '不在列'}`);
-console.log(`compat            ${contractsOk + (matches ? 1 : 0) + (checks_declared ? 1 : 0)}/${CONTRACTS.length + 2} passed`);
+console.log(`compat            ${contractsOk + (matches ? 1 : 0) + (checks_declared ? 1 : 0) + boundariesOk}/${CONTRACTS.length + 2 + boundaries.length} passed`);
 process.exit(bad === 0 ? 0 : 1);

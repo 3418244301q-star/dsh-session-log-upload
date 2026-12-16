@@ -105,12 +105,14 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
   否则说明它在测一条你以为不在用的链路。
   **升级 DSH 核心后必须先跑它**：它绑定安装路径与核心包名，stub 也可能失效，
   不跑就会安静地继续通过（或直接报 NOT FOUND）。安装位置不同用 `DSH_ASAR` 指定。
-- `tools/check-compat.mjs` 盯的是两类**不会报错的失效**：
+- `tools/check-compat.mjs` 盯的是三类**不会报错的失效**：
   1. 核心实际读取的**顶层** `engines.dsh` 不匹配当前核心（按核心同样用
      `includePrerelease: true` 计算；`dsh.engines.dsh` 不会被读取）；
-  2. 客户端契约串消失。它用真的 semver 计算，找不到 semver 时 **exit 2 而不是跳过**——
+  2. 范围边界被写松或写窄：它对上下界做正反断言（`0.4.0-rc.1` / `0.4.0` 必须不匹配），
+     防止把没验过的预发布算成兼容；
+  3. 客户端契约串消失。它用真的 semver 计算，找不到 semver 时 **exit 2 而不是跳过**——
      自己写个近似实现正是这个 bug 的来源。`DSH_SEMVER` 可指定 semver 包目录；
-     `DSH_CORE_DIR` 可指向隔离环境里的核心目录（如 `D:/dsh/1/temp/dsh-rc2`）而不读 `app.asar`。
+     `DSH_CORE_DIR` 可指向隔离环境里的核心目录（如 `D:/dsh/3/temp/dsh-rc3`）而不读 `app.asar`。
 - **核对客户端契约时别只扫 shell bundle**：`settings.general.item`、`configForms` 在
   运行时分发的客户端插件包（`dsh-client-ui-settings-general` 等）里，
   `dsh-web-frontend` 的 shell bundle 里搜不到。只扫 shell 会得到假阴性。
@@ -126,13 +128,13 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
 
 | 依赖 | 声明 | 说明 |
 |---|---|---|
-| DSH 本体 | 顶层 `engines.dsh: ">=0.2.1-rc.3 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.3.0-0 \|\| >=0.3.0-rc.2 <0.4.0-0"` | 核心与市场据此做兼容筛选；已验证 0.2.2-rc.5 与 0.3.0-rc.2（两者逐字节对账 mismatches 为 0） |
+| DSH 本体 | 顶层 `engines.dsh: ">=0.2.1-rc.3 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.3.0-0 \|\| >=0.3.0-rc.2 <0.4.0-0"` | 核心与市场据此做兼容筛选；已验证 0.2.2-rc.5、0.3.0-rc.2 与 0.3.0-rc.3（逐字节对账 mismatches 均为 0） |
 | `@deepseek-ai/schemastery` | `peerDependencies: ^3.18.4`（仓库里另列 `devDependencies`） | 官方包按惯例声明为 peer（避免消费者装出第二份）；用到 `.volatile()`，该 API 3.18.2 才有，旧版会报 `...volatile is not a function`。**代价**：`index.js` 顶部是静态 `import`，peer 不满足时插件不是降级，而是**整个不加载**（见下节） |
 | 客户端注入 | `dsh-client-locale`、`dsh-client-ui-settings` | 宿主缺少时设置行不出现，**且不报错** |
 
 #### `engines.dsh` 的位置与预发布匹配
 
-核心的 `evaluatePluginCompatibility`（0.2.2-rc.5 与 0.3.0-rc.2 相同）和插件市场都读**顶层**
+核心的 `evaluatePluginCompatibility` 和插件市场都读**顶层**
 `engines.dsh`，并统一用 `semver.satisfies(version, range, { includePrerelease: true })`。
 `dsh.engines.dsh` 不会被任何核心/市场代码读取（0.2.2 之前的旧式写法，已迁走）。
 
@@ -142,12 +144,12 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
 |---|---|---|
 | `0.2.1-rc.3`…`0.2.1` | ✅ | 第一段 `>=0.2.1-rc.3 <0.2.2-0` |
 | `0.2.2-rc.1` / `-rc.5` / `0.2.2` | ✅ | 第二段 `>=0.2.2-rc.1 <0.3.0-0`（`includePrerelease` 下预发布也参与） |
-| `0.3.0-rc.2` 及之后的 0.3.x | ✅ | 第三段 `>=0.3.0-rc.2 <0.4.0-0`（验证从 rc.2 开始，rc.1 不在内） |
+| `0.3.0-rc.2` 及之后的 0.3.x | ✅ | 第三段 `>=0.3.0-rc.2 <0.4.0-0`（验证从 rc.2 开始，含 rc.3；rc.1 不在内） |
 | `0.4.0-*` / `1.0.0-*` | ❌ | 每段都有上界，未知未来版本不会被误报为兼容 |
 
 **维护动作**：DSH 进新的 minor 预发布时，给 `package.json` **顶层** `engines.dsh` 追加一段，
 例如进入 `0.4.0-rc.1` 时追加 `|| >=0.4.0-rc.1 <0.5.0-0`，并更新 `dsh.verifiedCoreVersion`
-与 `dsh.verifiedCoreVersions`（当前核心必须不在列会被 check-compat 拦下）。
+与 `dsh.verifiedCoreVersions`（当前核心不在已验证清单里会被 check-compat 拦下）。
 
 ## 与同类插件的差异（有意为之）
 

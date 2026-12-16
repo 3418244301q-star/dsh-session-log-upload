@@ -184,6 +184,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         && typeof env?.osVersion === 'string',
       JSON.stringify(env),
     );
+    const env3 = __internals.hostEnvironment('0.3.0-rc.3');
+    check(
+      '0.3.0-rc.3 payload carries host environment facts',
+      env3?.appVersion === '0.3.0-rc.3' && typeof env3?.osName === 'string' && typeof env3?.osVersion === 'string' && env3?.appArch === process.arch,
+      JSON.stringify(env3),
+    );
     check('old cores keep the old envelope without environment', __internals.hostEnvironment('0.2.2-rc.5') === undefined && log?.environment === undefined, JSON.stringify(log?.environment));
   }
   check('payload covers seq -1..3', log?.afterSeq === -1 && log?.throughSeq === 3, `after=${log?.afterSeq} through=${log?.throughSeq}`);
