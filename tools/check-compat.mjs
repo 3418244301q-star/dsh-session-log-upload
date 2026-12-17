@@ -166,6 +166,7 @@ const BOUNDARIES = [
   ['0.3.0-rc.1', false],
   ['0.3.0-rc.2', true],
   ['0.3.0-rc.3', true],
+  ['0.3.0-rc.4', true],
   ['0.3.0', true],
   ['0.3.1-rc.1', true],
   ['0.4.0-rc.1', false],
@@ -184,7 +185,7 @@ if (boundariesOk !== boundaries.length) {
     console.error(`      ${item.version} 应为${item.expected ? '匹配' : '不匹配'}，实际${item.actual ? '匹配' : '不匹配'}`);
   }
 } else {
-  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（0.3.0-rc.3 匹配；0.4.0-rc.1 / 0.4.0 不匹配）`);
+  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（0.3.0-rc.4 匹配；0.4.0-rc.1 / 0.4.0 不匹配）`);
 }
 
 /* ── 1. engines.dsh 对装机核心（核心用 includePrerelease: true） ── */

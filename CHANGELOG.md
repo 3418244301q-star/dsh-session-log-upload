@@ -6,7 +6,7 @@
 下方早期条目中的旧名与本地路径属于当时的记录，未回改。
 **规格来源**：`D:\dsh\3\SPEC-跨渠道会话日志上传.md`
 **首次实现**：2026-11-04
-**当前版本**：1.4.0
+**当前版本**：1.5.0
 
 ---
 
@@ -54,6 +54,7 @@
 | 1.2.0 | 11-19 | 适配 DSH 0.2.2-rc.5（依赖面逐条核过，仍零改动）；版本号按用户要求跨到小版本 |
 | 1.3.0 | 12-15 | 适配 DSH 0.3.0-rc.2：`engines.dsh` 移到顶层、准入改用 `admit()`、设置行迁到「数据管理」分组（旧插槽回退）、补 `environment` 块 |
 | 1.4.0 | 12-16 | 适配 DSH 0.3.0-rc.3（依赖面零变化）；兼容范围加边界断言，防 0.4.0 预发布被误报为兼容 |
+| 1.5.0 | 12-17 | 适配 DSH 0.3.0-rc.4（依赖面零变化）；rc.4 纳入已验证核心与范围边界断言 |
 
 ---
 
@@ -914,6 +915,37 @@ client **56/56**（确认只写一个键、再开一次还会问、关不弹、�
 
 ---
 
+## 1.5.0 — 适配 DSH 0.3.0-rc.4
+
+在隔离环境 `D:/dsh/3/temp/dsh-rc4`（独立 DSH_HOME `D:/dsh/3/temp/dsh-home-rc4probe`，
+未动 `~/.dsh` 与桌面 profile）里对着 0.3.0-rc.4 实测。上游 Release 只写了一条：Bash 工具
+支持省略 `description` 直接运行；依赖面逐包比对后确认与插件相关的源码没有变化：
+`dsh-session-log-deepseek`、`dsh-session`（仍为 65 条事件类型）、`dsh-client-connection`
+（仍为 `admit(request)`）、`dsh-host-webserver`（仍有 `authPolicy`）、`dsh-client-ui-slots`、
+`dsh-client-ui-settings-session-log`、`dsh-app-boot`、`dsh-deepseek-llm-api-extensions` 与
+`dsh-host-environment` 的源码与 rc.3 完全一致；`dsh-client-ui-settings-general` 的变化仅为
+版本文案，`settings.general.item` / `settings.general.group.data.item` 两个插槽都还在。
+插件运行代码不需要改。
+
+- `engines.dsh` 保持 `>=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.2 <0.4.0-0`：
+  rc.4 已被第三段覆盖，上界仍为 `<0.4.0-0`（0.4.0 及其预发布都不算兼容）。
+- `dsh.verifiedCoreVersion` 更新为 `0.3.0-rc.4`，`verifiedCoreVersions` 追加 `0.3.0-rc.4`。
+- `tools/check-compat.mjs` 的范围边界断言新增 `0.3.0-rc.4` 正向用例（共 12 条），
+  继续反向确认 `0.4.0-rc.1` / `0.4.0` 不匹配，防止把未验证的预发布圈进兼容范围。
+- `tools/check-runtime.mjs` 新增 `0.3.0-rc.4` 的 `environment` 块断言。
+
+### 验证
+
+- `check-core-parity`（DSH_CORE_DIR=`D:/dsh/3/temp/dsh-rc4`）：33 会话 × 4 档 = 132 组，
+  0 错误 0 差异。
+- `check-runtime` 74/74、`check-client` 68/68、`check-envelope` 33 会话 0 差异、
+  `check-package` 12/12、`check-compat` 22/22（rc.4 与默认装机核心各跑一次）。
+- 隔离宿主实测 0.3.0-rc.4：插件加载，带 cookie 的 `/__dsh-session-log-upload/status` 返回 200，
+  缺 `x-dsh-sync` 返回 403 `header`，无鉴权返回 401；首页客户端清单含
+  `dsh-session-log-upload/client.js`。
+
+---
+
 ## 1.4.0 — 适配 DSH 0.3.0-rc.3
 
 在隔离环境 `D:/dsh/3/temp/dsh-rc3`（独立 DSH_HOME `D:/dsh/3/temp/dsh-home-rc3probe`，
@@ -1338,10 +1370,10 @@ parity 220/220、envelope 55 会话 0 差异、`check-docs` 通过。
 | 脚本 | 作用 | 现在的状态 |
 |---|---|---|
 | `tools/check-core-parity.mjs` | 从 `app.asar` 取出核心包原样跑，与本插件逐字节对账 | 本机会话数 × 4 档，**`mismatches` 必须为 0**（不写死会话数） |
-| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、并发、重试、卸载、状态端点、准入围栏） | **73/73** |
+| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、并发、重试、卸载、状态端点、准入围栏） | **74/74** |
 | `tools/check-client.mjs` | 假 `__ModuleLoader__` 里跑设置页控件：结果提示、每次开启的确认、写失败、无 key 提醒 | **68/68** |
 | `tools/check-package.mjs` | 跑 `npm pack --dry-run`，核 `files` 有没有漏掉对外产物（位图）、有没有混入内部文件 | **12/12** |
-| `tools/check-compat.mjs` | 拿装机核心核顶层 `engines.dsh`、范围边界、已验证核心清单、客户端契约串（并报归属包） | **21/21** |
+| `tools/check-compat.mjs` | 拿装机核心核顶层 `engines.dsh`、范围边界、已验证核心清单、客户端契约串（并报归属包） | **22/22** |
 | `tools/check-envelope.mjs` | 分段/水位的回归护栏（与 `tools/reference/` 比对，读真实日志） | 0 差异；0 会话时 exit 2 |
 | `tools/check-version.mjs` | `package.json`、CHANGELOG 抬头与总表、git 标签三处是否同一版本 | **5/5** |
 | `tools/check-docs.mjs` | 跑上面七个套件，与上面这张表比对数字 | 文档数字与实测一致 |

@@ -112,7 +112,7 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
      防止把没验过的预发布算成兼容；
   3. 客户端契约串消失。它用真的 semver 计算，找不到 semver 时 **exit 2 而不是跳过**——
      自己写个近似实现正是这个 bug 的来源。`DSH_SEMVER` 可指定 semver 包目录；
-     `DSH_CORE_DIR` 可指向隔离环境里的核心目录（如 `D:/dsh/3/temp/dsh-rc3`）而不读 `app.asar`。
+     `DSH_CORE_DIR` 可指向隔离环境里的核心目录（如 `D:/dsh/3/temp/dsh-rc4`）而不读 `app.asar`。
 - **核对客户端契约时别只扫 shell bundle**：`settings.general.item`、`configForms` 在
   运行时分发的客户端插件包（`dsh-client-ui-settings-general` 等）里，
   `dsh-web-frontend` 的 shell bundle 里搜不到。只扫 shell 会得到假阴性。
@@ -128,7 +128,7 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
 
 | 依赖 | 声明 | 说明 |
 |---|---|---|
-| DSH 本体 | 顶层 `engines.dsh: ">=0.2.1-rc.3 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.3.0-0 \|\| >=0.3.0-rc.2 <0.4.0-0"` | 核心与市场据此做兼容筛选；已验证 0.2.2-rc.5、0.3.0-rc.2 与 0.3.0-rc.3（逐字节对账 mismatches 均为 0） |
+| DSH 本体 | 顶层 `engines.dsh: ">=0.2.1-rc.3 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.3.0-0 \|\| >=0.3.0-rc.2 <0.4.0-0"` | 核心与市场据此做兼容筛选；已验证 0.2.2-rc.5、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4（逐字节对账 mismatches 均为 0） |
 | `@deepseek-ai/schemastery` | `peerDependencies: ^3.18.4`（仓库里另列 `devDependencies`） | 官方包按惯例声明为 peer（避免消费者装出第二份）；用到 `.volatile()`，该 API 3.18.2 才有，旧版会报 `...volatile is not a function`。**代价**：`index.js` 顶部是静态 `import`，peer 不满足时插件不是降级，而是**整个不加载**（见下节） |
 | 客户端注入 | `dsh-client-locale`、`dsh-client-ui-settings` | 宿主缺少时设置行不出现，**且不报错** |
 
@@ -144,7 +144,7 @@ node tools/check-docs.mjs         # 上面六个全跑一遍，并与 CHANGELOG 
 |---|---|---|
 | `0.2.1-rc.3`…`0.2.1` | ✅ | 第一段 `>=0.2.1-rc.3 <0.2.2-0` |
 | `0.2.2-rc.1` / `-rc.5` / `0.2.2` | ✅ | 第二段 `>=0.2.2-rc.1 <0.3.0-0`（`includePrerelease` 下预发布也参与） |
-| `0.3.0-rc.2` 及之后的 0.3.x | ✅ | 第三段 `>=0.3.0-rc.2 <0.4.0-0`（验证从 rc.2 开始，含 rc.3；rc.1 不在内） |
+| `0.3.0-rc.2` 及之后的 0.3.x | ✅ | 第三段 `>=0.3.0-rc.2 <0.4.0-0`（验证从 rc.2 开始，含 rc.3 / rc.4；rc.1 不在内） |
 | `0.4.0-*` / `1.0.0-*` | ❌ | 每段都有上界，未知未来版本不会被误报为兼容 |
 
 **维护动作**：DSH 进新的 minor 预发布时，给 `package.json` **顶层** `engines.dsh` 追加一段，
