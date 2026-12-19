@@ -153,6 +153,7 @@ for (const suite of SUITES) {
     continue;
   }
   let out;
+  let failure = null;
   try {
     out = execFileSync(process.execPath, [path.join(HERE, suite.name)], {
       cwd: ROOT,
@@ -160,9 +161,22 @@ for (const suite of SUITES) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
+    failure = error;
     out = `${error.stdout ?? ''}${error.stderr ?? ''}`;
-    console.error(`FAIL  ${suite.name} 自己没跑过\n${out.split('\n').slice(-3).join('\n')}`);
+  }
+
+  if (failure !== null) {
+    const parsedOnFailure = suite.parse(out);
+    const values = typeof parsedOnFailure === 'object' ? Object.values(parsedOnFailure) : [parsedOnFailure];
+    const parseable = values.every((value) => typeof value === 'number' && Number.isFinite(value));
+    const problems = parseable ? [].concat(suite.expect(row, parsedOnFailure)) : [];
     bad += 1;
+    if (problems.length > 0) {
+      console.error(`FAIL  ${suite.name}  ${problems.join('; ')}`);
+      console.error(`      CHANGELOG 行: ${row.trim()}`);
+    } else {
+      console.error(`FAIL  ${suite.name} 运行失败（exit ${failure.status ?? '?'}）\n${out.split('\n').slice(-3).join('\n')}`);
+    }
     continue;
   }
 

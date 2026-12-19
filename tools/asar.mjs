@@ -14,8 +14,8 @@
  * 用法：
  *   const asar = openAsar();
  *   asar.read('dsh/node_modules/@deepseek-ai/dsh/package.json')
- *   asar.version('dsh/node_modules/@deepseek-ai/dsh/package.json')   // → '0.2.2-rc.1'
- *   asar.find('settings.general.item')   // → [{ file, package, count }]
+ *   asar.version('dsh/node_modules/@deepseek-ai/dsh/package.json')   // → '0.3.0-rc.4'
+ *   asar.find('settings.general.group.data.item')   // → [{ file, package, count }]
  */
 import fs from 'node:fs';
 import os from 'node:os';

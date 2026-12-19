@@ -1,17 +1,45 @@
 /**
- * 对照验证：插件里的分段逻辑 vs D:\dsh\3\lib\envelope.mjs（已验证过的参考实现）。
- * 用真实会话日志跑，比较字节数与 throughSeq 是否完全一致。
+ * 对照验证：插件里的分段逻辑 vs tools/reference/envelope.mjs（独立参考实现）。
+ * 用真实会话日志跑，比较字节数、throughSeq 与完整 JSON 是否一致。
  *
- *   node tools/check-envelope.mjs            # 扫所有会话
- *   node tools/check-envelope.mjs <关键词>   # 只测匹配的会话
+ *   node tools/check-envelope.mjs                  # 扫所有会话
+ *   node tools/check-envelope.mjs <关键词>         # 只测匹配的会话
+ *   node tools/check-envelope.mjs --limit N        # 只测前 N 个会话
  */
 import { readSession, listSessionFiles, dshHome, acceptedThrough as refAccepted, pendingEvents, inheritedEventCount } from './reference/store.mjs';
 import { segmentEnvelope } from './reference/envelope.mjs';
 import path from 'node:path';
 import { __internals } from '../index.js';
 
-const needle = process.argv[2]?.toLowerCase();
-const files = listSessionFiles().filter((f) => !needle || f.toLowerCase().includes(needle));
+const args = process.argv.slice(2);
+let needle = null;
+let limit = null;
+for (let index = 0; index < args.length; index += 1) {
+  const arg = args[index];
+  if (arg === '--limit') {
+    limit = Number(args[index + 1]);
+    index += 1;
+  } else if (arg.startsWith('--limit=')) {
+    limit = Number(arg.slice('--limit='.length));
+  } else if (!arg.startsWith('--') && needle === null) {
+    needle = arg.toLowerCase();
+  }
+}
+if (limit !== null && (!Number.isSafeInteger(limit) || limit < 0)) {
+  console.error('--limit must be a non-negative integer');
+  process.exit(2);
+}
+
+let files = listSessionFiles().filter((file) => !needle || file.toLowerCase().includes(needle));
+if (limit !== null) files = files.slice(0, limit);
+
+/* 分段对账只关心线格式；environment 用固定夹具同时喂给参考实现与插件。 */
+const ENVIRONMENT = {
+  appVersion: '0.3.0-rc.4',
+  osName: 'linux',
+  osVersion: 'linux test',
+  appArch: 'x64',
+};
 
 /** 把磁盘日志包成 session 形状，模拟 Host 里的 Session 对象。 */
 function fakeSession(header, events) {
@@ -42,19 +70,32 @@ for (const file of files) {
   }
   const { header, events } = parsed;
   const session = fakeSession(header, events);
-  const after = refAccepted(header, events);
+
+  let after;
+  let refError = null;
+  try { after = refAccepted(header, events); } catch (error) { refError = error; }
+  let myAfter;
+  let myError = null;
+  try { myAfter = __internals.acceptedThrough(session); } catch (error) { myError = error; }
+
+  if (refError !== null || myError !== null) {
+    checked += 1;
+    if ((refError !== null) !== (myError !== null)) {
+      mismatched += 1;
+      console.log(`FAIL ${file}`);
+      console.log(`     watermark error mismatch (ref=${refError?.message ?? 'none'} / mine=${myError?.message ?? 'none'})`);
+    }
+    continue;
+  }
 
   const reference = segmentEnvelope({
     header,
     inheritedEventCount: session.inheritedEventCount,
     events: pendingEvents(events, after),
     afterSeq: after,
-    environment: __internals.environment,
+    environment: ENVIRONMENT,
   });
-  const mine = __internals.segment(session, after, 8 * 1024 * 1024);
-
-  // 水位折叠也要一致
-  const myAfter = __internals.acceptedThrough(session);
+  const mine = __internals.segment(session, after, 8 * 1024 * 1024, Infinity, ENVIRONMENT);
 
   checked += 1;
   const problems = [];
@@ -75,7 +116,7 @@ for (const file of files) {
   if (problems.length > 0) {
     mismatched += 1;
     console.log(`FAIL ${file}`);
-    for (const p of problems) console.log(`     ${p}`);
+    for (const problem of problems) console.log(`     ${problem}`);
   }
 }
 

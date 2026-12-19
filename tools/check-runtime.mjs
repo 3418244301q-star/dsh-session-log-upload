@@ -1,12 +1,13 @@
 /**
- * 插件运行时验证：mock fetch + mock ctx，检查
- *   1) 非官方渠道会话会被上传，且水位写到正确 throughSeq
- *   2) 官方渠道会话不触发请求
- *   3) seeded 子会话默认跳过
- *   4) 限流超限时排队而不是丢弃
+ * 插件运行时验证（仅 DSH 0.3.0-rc.4）：
+ * mock fetch + mock ctx，覆盖上传/水位/结果码/串行队列/关闭与卸载/
+ * environment/路由准入/配置回落与回归用例。
  *
  *   node tools/check-runtime.mjs
  */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { apply, __internals } from '../index.js';
 
 const results = [];
@@ -15,47 +16,51 @@ function check(label, pass, detail = '') {
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${label}${detail ? `  — ${detail}` : ''}`);
 }
 
-function makeSession({ id, provider = 'ollama-local', isSeeded = false, seedLength = 0, formatV = 4, layout = 'normal' }) {
-  const events = layout === 'seeded'
-    // 前两条是继承来的旧事件，request/header 在继承段之后（子会话自己的轮次）
-    ? [
-        { type: 'user/message', seq: 0, time: 1, data: { message: { role: 'user', content: [] }, turn: 1, step: 1 }, surfaceOp: 'append' },
-        { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
-        {
-          type: 'request/header',
-          seq: 2,
-          time: 3,
-          data: { header: { config: { provider, model: 'qwen3:8b' } }, reason: 'initial' },
-        },
-        { type: 'turn/end', seq: 3, time: 4, data: { turn: 2, reason: { kind: 'completed' } } },
-      ]
-    : [
-        { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
-        {
-          type: 'request/header',
-          seq: 1,
-          time: 2,
-          data: { header: { config: { provider, model: provider === 'deepseek-official' ? 'deepseek-flash' : 'qwen3:8b' } }, reason: 'initial' },
-        },
-        { type: 'user/message', seq: 2, time: 3, data: { message: { role: 'user', content: [{ type: 'text', text: 'hi' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
-        { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } },
-      ];
+// 宿主事实探测（Windows/macOS 上会起一次有界子进程）在每个进程只做一次；
+// 先等它完成，避免各用例把首次探测延迟误当成上传逻辑失败。
+await __internals.collectHostFacts();
+
+const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-session-log-upload-runtime-'));
+const fixtureDshDir = path.join(fixtureRoot, 'node_modules', '@deepseek-ai', 'dsh');
+fs.mkdirSync(fixtureDshDir, { recursive: true });
+const fixtureAnchor = path.join(fixtureDshDir, 'package.json');
+fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }));
+process.on('exit', () => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
+
+function makeSessionFromEvents({ id, events, isSeeded = false, inheritedEventCount }) {
   const session = {
-    header: { version: formatV, id, createdAt: 1, cwd: 'D:\\dsh\\test', isSeeded },
-    inheritedEventCount: seedLength,
+    header: { version: 4, id, createdAt: 1, cwd: 'D:\\dsh\\test', isSeeded },
+    inheritedEventCount: inheritedEventCount ?? 0,
     id,
-    seq: 4,
+    seq: events.length,
     appended: [],
     eventAt: (s) => events[s],
     snapshotEvents: (from = 0) => events.filter((e) => Number(e.seq) >= Number(from)),
     append(type, data) {
       this.appended.push({ type, data });
-      // 模仿真实 Session：append 之后 seq 增长，事件可被再次读取
-      const seq = events.length;
-      events.push({ type, seq, time: 5, data });
+      events.push({ type, seq: events.length, time: 99, data });
       this.seq = events.length;
     },
   };
+  return { session, events };
+}
+
+function makeSession({ id, provider = 'ollama-local', isSeeded = false, seedLength = 0, formatV = 4, layout = 'normal' }) {
+  const events = layout === 'seeded'
+    ? [
+        { type: 'user/message', seq: 0, time: 1, data: { message: { role: 'user', content: [] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+        { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+        { type: 'request/header', seq: 2, time: 3, data: { header: { config: { provider, model: 'qwen3:8b' } }, reason: 'initial' } },
+        { type: 'turn/end', seq: 3, time: 4, data: { turn: 2, reason: { kind: 'completed' } } },
+      ]
+    : [
+        { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
+        { type: 'request/header', seq: 1, time: 2, data: { header: { config: { provider, model: provider === 'deepseek-official' ? 'deepseek-flash' : 'qwen3:8b' } }, reason: 'initial' } },
+        { type: 'user/message', seq: 2, time: 3, data: { message: { role: 'user', content: [{ type: 'text', text: 'hi' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+        { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+      ];
+  const { session } = makeSessionFromEvents({ id, events, isSeeded, inheritedEventCount: seedLength });
+  session.header.version = formatV;
   return { session, events };
 }
 
@@ -85,40 +90,40 @@ function makeBulkSession({ id, count, pad = 200, switchAt = null, provider = 'ol
   return makeSessionFromEvents({ id, events });
 }
 
-function makeSessionFromEvents({ id, events }) {
-  const session = {
-    header: { version: 4, id, createdAt: 1, cwd: 'D:\dsh\test', isSeeded: false },
-    inheritedEventCount: 0,
-    id,
-    seq: events.length,
-    appended: [],
-    eventAt: (s) => events[s],
-    snapshotEvents: (from = 0) => events.filter((e) => Number(e.seq) >= Number(from)),
-    append(type, data) {
-      this.appended.push({ type, data });
-      events.push({ type, seq: events.length, time: 99, data });
-      this.seq = events.length;
-    },
-  };
-  return { session, events };
-}
-
 async function boot(config, sessions, options = {}) {
   const handlers = [];
   const disposers = [];
+  const injectScopes = [];
   const requests = [];
   const routes = [];
+  const logs = [];
   globalThis.fetch = async (_url, init) => {
     requests.push(JSON.parse(init.body));
-    return { status: 200, ok: true, text: async () => '{"ok":true}' };
+    return { status: 200, ok: true, text: async () => '{"ok":true}', headers: { entries: () => [] } };
   };
+  const webServer = options.webServer === false ? null : {
+    register: (route) => {
+      routes.push(route);
+      return () => {
+        const index = routes.indexOf(route);
+        if (index >= 0) routes.splice(index, 1);
+      };
+    },
+  };
+  let connection = null;
+  if (options.connection === null) connection = null;
+  else if (options.hasConnection === false) connection = null;
+  else connection = options.connection ?? { admit: () => ({ peer: { id: 'test-peer' } }) };
+  const profileContext = options.profileContext === undefined
+    ? { installAnchor: fixtureAnchor }
+    : options.profileContext;
+  const otel = options.otel;
   const ctx = {
     logger: {
-      entries: [],
-      debug(message) { this.entries.push(['debug', message]); },
-      info(message) { this.entries.push(['info', message]); },
-      warn(message) { this.entries.push(['warn', message]); },
-      error(message) { this.entries.push(['error', message]); },
+      debug(message) { logs.push(['debug', message]); },
+      info(message) { logs.push(['info', message]); },
+      warn(message) { logs.push(['warn', message]); },
+      error(message) { logs.push(['error', message]); },
     },
     credentials: {
       resolve: async () => {
@@ -128,16 +133,48 @@ async function boot(config, sessions, options = {}) {
     },
     sessions: {
       list: () => sessions.map((item) => item.session),
-      get: (id) => sessions.map((item) => item.session).find((item) => String(item.id) === String(id)),
+      get: (id) => sessions.find((item) => String(item.session.id) === String(id))?.session,
     },
+    webServer,
+    connection,
     get(name) {
-      if (name === 'connection') return options.connection;
-      if (name !== 'webServer') return undefined;
-      return { register: (route) => { routes.push(route); return () => {}; } };
+      if (name === 'webServer') return webServer ?? undefined;
+      if (name === 'connection') return connection ?? undefined;
+      if (name === 'profileContext') return profileContext ?? undefined;
+      if (name === 'otel') return otel ?? undefined;
+      return undefined;
+    },
+    inject(deps, callback) {
+      const ready = deps.every((dep) => (dep === 'webServer' ? webServer !== null : dep === 'connection' ? connection !== null : true));
+      if (!ready) return { dispose() {} };
+      const scopeDisposers = [];
+      const scope = {
+        ...ctx,
+        effect(fn) {
+          const disposer = fn();
+          if (typeof disposer === 'function') scopeDisposers.push(disposer);
+          return () => {};
+        },
+      };
+      callback(scope);
+      const entry = {
+        deps,
+        dispose() {
+          while (scopeDisposers.length > 0) {
+            const dispose = scopeDisposers.pop();
+            try { dispose(); } catch { /* ignore */ }
+          }
+        },
+      };
+      injectScopes.push(entry);
+      return { dispose: entry.dispose };
     },
     on(name, fn) {
       handlers.push({ name, fn });
-      return () => {};
+      return () => {
+        const index = handlers.findIndex((handler) => handler.fn === fn);
+        if (index >= 0) handlers.splice(index, 1);
+      };
     },
     effect(fn) {
       const disposer = fn();
@@ -151,8 +188,15 @@ async function boot(config, sessions, options = {}) {
     requests,
     emit,
     routes,
-    logs: () => ctx.logger.entries,
-    dispose: () => disposers.forEach((d) => d()),
+    logs: () => logs,
+    injectScopes,
+    dispose: () => {
+      while (disposers.length > 0) {
+        const dispose = disposers.pop();
+        try { dispose(); } catch { /* ignore */ }
+      }
+      for (const scope of injectScopes) scope.dispose();
+    },
   };
 }
 
@@ -163,113 +207,17 @@ const base = {
   budget: { maxRequestsPerHour: 60 },
   retry: { maxAttempts: 1, baseDelayMs: 0 },
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/* 1) 非官方渠道：应当上传并落水位 */
-{
-  const { session } = makeSession({ id: 'session-ollama' });
-  const { requests, emit } = await boot({ ...base }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  check('non-official session uploads once', requests.length === 1, `requests=${requests.length}`);
-  const log = requests[0]?.dsh_session_log;
-  check('payload is dsh_session_log v1', log?.version === 1 && log?.sessionFormatVersion === 4, `version=${log?.version}`);
-  {
-    const env = __internals.hostEnvironment('0.3.0-rc.2');
-    check(
-      '0.3.0-rc.2 payload would carry host environment facts',
-      env?.appVersion === '0.3.0-rc.2'
-        && env?.osName === (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform)
-        && env?.appArch === process.arch
-        && typeof env?.osVersion === 'string',
-      JSON.stringify(env),
-    );
-    const env3 = __internals.hostEnvironment('0.3.0-rc.3');
-    check(
-      '0.3.0-rc.3 payload carries host environment facts',
-      env3?.appVersion === '0.3.0-rc.3' && typeof env3?.osName === 'string' && typeof env3?.osVersion === 'string' && env3?.appArch === process.arch,
-      JSON.stringify(env3),
-    );
-    const env4 = __internals.hostEnvironment('0.3.0-rc.4');
-    check(
-      '0.3.0-rc.4 payload carries host environment facts',
-      env4?.appVersion === '0.3.0-rc.4' && typeof env4?.osName === 'string' && typeof env4?.osVersion === 'string' && env4?.appArch === process.arch,
-      JSON.stringify(env4),
-    );
-    check('old cores keep the old envelope without environment', __internals.hostEnvironment('0.2.2-rc.5') === undefined && log?.environment === undefined, JSON.stringify(log?.environment));
-  }
-  check('payload covers seq -1..3', log?.afterSeq === -1 && log?.throughSeq === 3, `after=${log?.afterSeq} through=${log?.throughSeq}`);
-  check('payload carries all 4 events', log?.events?.length === 4, `events=${log?.events?.length}`);
-  const accepted = session.appended.filter((a) => a.type === 'session-log-deepseek/delivery-accepted');
-  check('watermark appended once', accepted.length === 1, `count=${accepted.length}`);
-  check(
-    'watermark is sessionId + format + throughSeq',
-    accepted[0]?.data.sessionId === 'session-ollama' && accepted[0]?.data.sessionFormatVersion === 4 && accepted[0]?.data.throughSeq === 3,
-    JSON.stringify(accepted[0]?.data),
-  );
-  check('request body is a minimal chat call', requests[0]?.model === 'deepseek-flash' && requests[0]?.max_tokens === 1 && requests[0]?.stream === false);
-}
-
-/* 2) 全是官方渠道：本插件不插手 */
-{
-  const { session } = makeSession({ id: 'session-official', provider: 'deepseek-official' });
-  const { requests, emit } = await boot({ ...base }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  check('official-only session sends nothing', requests.length === 0, `requests=${requests.length}`);
-  check('official-only session writes no watermark', session.appended.length === 0);
-}
-
-/* 3) seeded 子会话默认跳过 */
-{
-  const { session } = makeSession({ id: 'session-seeded', isSeeded: true, seedLength: 2, layout: 'seeded' });
-  const { requests, emit } = await boot({ ...base }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  check('seeded child skipped by default', requests.length === 0, `requests=${requests.length}`);
-}
-
-/* 4) includeSeeded=true：只传继承段之后 */
-{
-  const { session } = makeSession({ id: 'session-seeded-2', isSeeded: true, seedLength: 2, layout: 'seeded' });
-  const { requests, emit } = await boot({ ...base, includeSeeded: true }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  const log = requests[0]?.dsh_session_log;
-  check('seeded child uploads only its own tail', log?.afterSeq === 1 && log?.throughSeq === 3, `after=${log?.afterSeq} through=${log?.throughSeq}`);
-  check('seeded payload excludes inherited events', log?.events?.every((e) => e.seq > 1), JSON.stringify(log?.events?.map((e) => e.seq)));
-}
-
-/* 5) 限流：超限时排队不发 */
-{
-  const { session } = makeSession({ id: 'session-budget' });
-  const { requests, emit } = await boot({ ...base, budget: { maxRequestsPerHour: 1 } }, [{ session }]);
-  // 第一次用完唯一配额
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  const first = requests.length;
-  // 再产生新事件并触发一轮，应当被限流挡住
-  session.seq = 5;
-  emit(session, { type: 'turn/end', seq: 4, time: 6, data: { turn: 2, reason: { kind: 'completed' } } });
-  await wait(120);
-  check('hourly budget blocks the second request', first === 1 && requests.length === 1, `requests=${requests.length}`);
-}
-
-/* 6) manual 档：零网络活动 */
-{
-  const { session } = makeSession({ id: 'session-manual' });
-  const { requests, emit } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  check('manual mode sends nothing', requests.length === 0, `requests=${requests.length}`);
-}
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const realNow = Date.now.bind(Date);
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
 
 function fakeRes() {
   const state = { statusCode: 0, body: '' };
   const res = {
     state,
     setHeader() {},
-    end(text) { state.body = text; },
+    end(text) { state.body = text ?? ''; },
   };
   Object.defineProperty(res, 'statusCode', {
     get: () => state.statusCode,
@@ -278,383 +226,799 @@ function fakeRes() {
   return res;
 }
 
-/** 通过注册的 HTTP 路由发一次同源请求（默认 POST）。 */
-const post = (route, options = {}) => {
+/** 通过注册的 HTTP 路由发一次请求（默认同源 POST）。 */
+function post(route, options = {}) {
   const res = fakeRes();
   const method = options.method ?? 'POST';
-  const origin = options.origin ?? 'http://127.0.0.1:3080';
-  return route.handler({ method, headers: { host: '127.0.0.1:3080', origin, 'x-dsh-sync': '1' } }, res)
-    .then(() => ({ status: res.statusCode, json: JSON.parse(res.state.body || '{}') }));
-};
+  const headers = options.headers ?? {
+    host: '127.0.0.1:3080',
+    origin: options.origin ?? 'http://127.0.0.1:3080',
+    'x-dsh-sync': '1',
+  };
+  return Promise.resolve(route.handler({ method, headers }, res, options.peer))
+    .then(() => ({
+      status: res.statusCode,
+      json: res.state.body === '' ? {} : JSON.parse(res.state.body),
+      raw: res.state.body,
+    }));
+}
+const uploadRoute = (routes) => routes.find((route) => route.path === '/__dsh-session-log-upload/upload');
+const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-session-log-upload/status');
 
-/* 7) 手动上传端点：结果码与 JSON 形状 */
+/* 0) 版本来源与 environment 纯函数 */
+{
+  const version = __internals.resolveAppVersion({
+    get: (name) => (name === 'profileContext' ? { installAnchor: fixtureAnchor } : undefined),
+  });
+  check('appVersion resolves from profileContext.installAnchor', version === '0.3.0-rc.4', String(version));
+
+  const linuxEnv = __internals.buildEnvironment({
+    appVersion: '0.3.0-rc.4',
+    hostFacts: { osName: 'linux', osVersion: 'linux 6.1', appArch: 'x64' },
+  });
+  check('environment always carries the required core fields',
+    JSON.stringify(Object.keys(linuxEnv)) === JSON.stringify(['appVersion', 'osName', 'osVersion', 'appArch'])
+      && linuxEnv.appVersion === '0.3.0-rc.4' && linuxEnv.osName === 'linux',
+    JSON.stringify(linuxEnv));
+  const winEnv = __internals.buildEnvironment({
+    appVersion: '0.3.0-rc.4',
+    hostFacts: {
+      osName: 'windows', osVersion: '10.0.22631.2861', osVersionFull: '10.0.22631.2861',
+      osBuild: '22631', osArch: 'x64', appArch: 'x64',
+    },
+    execution: {
+      shellImpl: 'pwsh-7', shellVersion: '7.4', sandboxMode: 'workspace-write',
+      sandboxRunner: 'windows-acl', sandboxEnforcement: 'full',
+    },
+  });
+  check('environment matches core field order and optional execution facts',
+    JSON.stringify(Object.keys(winEnv)) === JSON.stringify([
+      'appVersion', 'osName', 'osVersion', 'osVersionFull', 'osBuild', 'osArch', 'appArch',
+      'shellImpl', 'shellVersion', 'sandboxMode', 'sandboxRunner', 'sandboxEnforcement',
+    ]),
+    JSON.stringify(winEnv));
+  check('environment is undefined without an appVersion', __internals.buildEnvironment({ hostFacts: { osName: 'linux' } }) === undefined);
+  const darwinExtra = __internals.parseDarwinHostFacts(
+    'ProductVersion:\t15.6.1\nBuildVersion:\t24G90\nProductVersionExtra:\t(a)',
+    'hw.optional.arm64: 1',
+  );
+  check('macOS osVersionFull keeps ProductVersionExtra suffix like core',
+    darwinExtra.osVersionFull === '15.6.1 (a)' && darwinExtra.osBuild === '24G90' && darwinExtra.osArch === 'arm64',
+    JSON.stringify(darwinExtra));
+  const darwinInline = __internals.parseDarwinHostFacts(
+    'ProductVersion:\t15.6.1 (b)\nBuildVersion:\t24G91',
+    'hw.optional.arm64: 0',
+  );
+  check('macOS inline ProductVersion suffix and Intel architecture match core',
+    darwinInline.osVersionFull === '15.6.1 (b)' && darwinInline.osBuild === '24G91' && darwinInline.osArch === 'x64',
+    JSON.stringify(darwinInline));
+  check('segment rejects missing environment', (() => {
+    const { session } = makeSession({ id: 'segment-no-env' });
+    try { __internals.segment(session, -1, 1e6, Infinity); return false; } catch (error) { return error instanceof TypeError; }
+  })());
+}
+
+/* 1) 非官方渠道：上传、完整 environment、水位 */
+{
+  const { session } = makeSession({ id: 'session-ollama' });
+  const otel = {
+    snapshotExecutionEnvironment: () => ({
+      shellImpl: 'gnu-bash', shellVersion: '5.2', sandboxMode: 'workspace-write',
+      sandboxRunner: 'bwrap', sandboxEnforcement: 'full',
+    }),
+  };
+  const { requests, emit, dispose } = await boot({ ...base }, [{ session }], { otel });
+  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(120);
+  check('non-official session uploads once', requests.length === 1, `requests=${requests.length}`);
+  const log = requests[0]?.dsh_session_log;
+  check('payload is dsh_session_log v1', log?.version === 1 && log?.sessionFormatVersion === 4, `version=${log?.version}`);
+  const env = log?.environment;
+  check('real payload carries complete environment + otel execution facts',
+    env?.appVersion === '0.3.0-rc.4'
+      && env?.osName === (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform)
+      && typeof env?.osVersion === 'string'
+      && env?.appArch === process.arch
+      && env?.shellImpl === 'gnu-bash' && env?.sandboxMode === 'workspace-write' && env?.sandboxRunner === 'bwrap',
+    JSON.stringify(env));
+  check('payload covers seq -1..3', log?.afterSeq === -1 && log?.throughSeq === 3, `after=${log?.afterSeq} through=${log?.throughSeq}`);
+  check('payload carries all 4 events', log?.events?.length === 4, `events=${log?.events?.length}`);
+  const accepted = session.appended.filter((a) => a.type === 'session-log-deepseek/delivery-accepted');
+  check('watermark appended once', accepted.length === 1, `count=${accepted.length}`);
+  check('watermark is sessionId + format + throughSeq',
+    accepted[0]?.data.sessionId === 'session-ollama' && accepted[0]?.data.sessionFormatVersion === 4 && accepted[0]?.data.throughSeq === 3,
+    JSON.stringify(accepted[0]?.data));
+  check('request body is a minimal chat call', requests[0]?.model === 'deepseek-flash' && requests[0]?.max_tokens === 1 && requests[0]?.stream === false);
+  dispose();
+}
+
+/* 2) 全是官方渠道：本插件不插手 */
+{
+  const { session } = makeSession({ id: 'session-official', provider: 'deepseek-official' });
+  const { requests, emit, dispose } = await boot({ ...base }, [{ session }]);
+  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(120);
+  check('official-only session sends nothing', requests.length === 0, `requests=${requests.length}`);
+  check('official-only session writes no watermark', session.appended.length === 0);
+  dispose();
+}
+
+/* 3) seeded：默认跳过；includeSeeded 只传尾部；继承长度缺失跳过并告警 */
+{
+  {
+    const { session } = makeSession({ id: 'session-seeded', isSeeded: true, seedLength: 2, layout: 'seeded' });
+    const { requests, emit, dispose } = await boot({ ...base }, [{ session }]);
+    emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(120);
+    check('seeded child skipped by default', requests.length === 0, `requests=${requests.length}`);
+    dispose();
+  }
+  {
+    const { session } = makeSession({ id: 'session-seeded-2', isSeeded: true, seedLength: 2, layout: 'seeded' });
+    const { requests, emit, dispose } = await boot({ ...base, includeSeeded: true }, [{ session }]);
+    emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(120);
+    const log = requests[0]?.dsh_session_log;
+    check('seeded child uploads only its own tail', log?.afterSeq === 1 && log?.throughSeq === 3, `after=${log?.afterSeq} through=${log?.throughSeq}`);
+    check('seeded payload excludes inherited events', log?.events?.every((e) => e.seq > 1), JSON.stringify(log?.events?.map((e) => e.seq)));
+    dispose();
+  }
+  {
+    const { session } = makeSession({ id: 'session-seeded-missing', isSeeded: true, seedLength: Number.NaN, layout: 'seeded' });
+    const { requests, emit, logs, dispose } = await boot({ ...base, includeSeeded: true }, [{ session }]);
+    emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(120);
+    check('seeded child with missing inheritedEventCount is skipped, not re-uploaded whole history',
+      requests.length === 0 && logs().some(([level, message]) => level === 'warn' && /inheritedEventCount/.test(message)),
+      `requests=${requests.length} logs=${JSON.stringify(logs().slice(-2))}`);
+    dispose();
+  }
+}
+
+/* 4) 限流：自动档超限时排队不发 */
+{
+  const { session, events } = makeSession({ id: 'session-budget' });
+  const { requests, emit, dispose } = await boot({ ...base, budget: { maxRequestsPerHour: 1 } }, [{ session }]);
+  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(120);
+  const first = requests.length;
+  events.push({ type: 'user/message', seq: events.length, time: 6, data: { message: { role: 'user', content: [{ type: 'text', text: 'next' }] }, turn: 2, step: 1 }, surfaceOp: 'append' });
+  session.seq = events.length;
+  emit(session, { type: 'turn/end', seq: session.seq - 1, time: 7, data: { turn: 2, reason: { kind: 'completed' } } });
+  await wait(120);
+  check('hourly budget blocks the second automatic request', first === 1 && requests.length === 1, `requests=${requests.length}`);
+  dispose();
+}
+
+/* 5) manual 档：事件触发零网络活动 */
+{
+  const { session } = makeSession({ id: 'session-manual' });
+  const { requests, emit, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(120);
+  check('manual mode sends nothing', requests.length === 0, `requests=${requests.length}`);
+  dispose();
+}
+
+/* 6) 手动端点：基本结果码、冷却、mode-off、busy */
 {
   // 手动档 + 有待传内容 → uploaded
   {
     const { session } = makeSession({ id: 'session-manual-upload' });
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-    const route = routes.find((r) => r.path === '/__dsh-session-log-upload/upload');
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    const route = uploadRoute(routes);
     check('registers the manual upload route', Boolean(route), routes.map((r) => r.path).join(','));
     const first = await post(route);
     check('manual upload reports uploaded', first.json.code === 'uploaded' && first.json.sessions === 1, JSON.stringify(first.json));
     check('manual upload actually sent one request', requests.length === 1, `requests=${requests.length}`);
     const second = await post(route);
     check('second click inside the cooldown is refused', second.json.code === 'cooldown' && second.json.retryAfterMs > 0, JSON.stringify(second.json));
+    dispose();
   }
 
   // 无待传内容 → up-to-date
   {
     const { session } = makeSession({ id: 'session-official-only', provider: 'deepseek-official' });
-    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-    const result = await post(routes[0]);
+    const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    const result = await post(uploadRoute(routes));
     check('official-only history is reported as owned by the built-in uploader', result.json.code === 'official-owned', JSON.stringify(result.json));
+    dispose();
   }
 
   // 插件关闭 → disabled
   {
     const { session } = makeSession({ id: 'session-off' });
-    const { routes } = await boot({ ...base, mode: 'manual', enabled: false }, [{ session }]);
-    const result = await post(routes[0]);
+    const { routes, dispose } = await boot({ ...base, mode: 'manual', enabled: false }, [{ session }]);
+    const result = await post(uploadRoute(routes));
     check('disabled plugin refuses the manual upload', result.json.code === 'disabled', JSON.stringify(result.json));
+    dispose();
   }
 
-  // 缺少同源脚本头 → 403
+  // 非 manual 档 → mode-off
   {
-    const { session } = makeSession({ id: 'session-noheader' });
-    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-    const res = fakeRes();
-    await routes[0].handler({ method: 'POST', headers: { host: '127.0.0.1:3080' } }, res);
-    check('request without the script header is rejected', res.statusCode === 403, String(res.statusCode));
+    const { session } = makeSession({ id: 'session-mode-off' });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'deferred' }, [{ session }]);
+    const result = await post(uploadRoute(routes));
+    check('manual endpoint is refused outside manual mode', result.json.code === 'mode-off' && result.json.ok === false && requests.length === 0, JSON.stringify(result.json));
+    dispose();
   }
 
-  // 跨源 → 403
+  // 两个并发手动请求：第二个 → busy
   {
-    const { session } = makeSession({ id: 'session-cors' });
-    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-    const res = fakeRes();
-    await routes[0].handler({ method: 'POST', headers: { host: '127.0.0.1:3080', origin: 'http://evil.example', 'x-dsh-sync': '1' } }, res);
-    check('cross-origin request is rejected', res.statusCode === 403, String(res.statusCode));
+    const { session } = makeSession({ id: 'session-busy' });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      await wait(120);
+      return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+    };
+    const first = post(uploadRoute(routes));
+    await wait(20);
+    const second = await post(uploadRoute(routes));
+    const firstResult = await first;
+    check('concurrent manual click is reported as busy', second.json.code === 'busy' && second.json.ok === true, JSON.stringify(second.json));
+    check('the first manual upload still completes once', firstResult.json.code === 'uploaded' && requests.length === 1, JSON.stringify(firstResult.json));
+    dispose();
   }
 }
 
-/* 7c) DSH 自身的准入围栏：交给 Connection 服务，而不是自己再抄一份判定 */
+/* 7) 结果码：限流/部分失败/部分成功/损坏隔离 */
 {
-  // 围栏拒绝 → 原样使用它给的状态码，且一个请求都不发
+  // 额度耗尽且仍有真实内容 → budget，不是 up-to-date
+  {
+    const { session, events } = makeSession({ id: 'session-budget-manual' });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual', budget: { maxRequestsPerHour: 1 } }, [{ session }]);
+    const route = uploadRoute(routes);
+    const first = await post(route);
+    events.push({ type: 'user/message', seq: events.length, time: 7, data: { message: { role: 'user', content: [{ type: 'text', text: 'new' }] }, turn: 2, step: 1 }, surfaceOp: 'append' });
+    session.seq = events.length;
+    clockOffset = 31000;
+    const second = await post(route);
+    check('manual quota exhaustion is reported as budget, not up-to-date',
+      first.json.code === 'uploaded' && second.json.code === 'budget' && second.json.budgetBlocked === 1 && requests.length === 1,
+      `r1=${JSON.stringify(first.json)} r2=${JSON.stringify(second.json)} requests=${requests.length}`);
+    dispose();
+    clockOffset = 0;
+  }
+
+  // 两个会话一成一败 → partial，计数与 remaining 保留
+  {
+    const one = makeSession({ id: 'session-partial-a' });
+    const two = makeSession({ id: 'session-partial-b' });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [one, two]);
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      if (requests.length === 1) return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+      return { status: 500, ok: false, text: async () => 'boom', headers: { entries: () => [] } };
+    };
+    const result = await post(uploadRoute(routes));
+    check('partial success reports failures and remaining instead of swallowing them',
+      result.json.code === 'partial' && result.json.sessions === 1 && result.json.requests === 1
+        && result.json.failures === 1 && result.json.remaining >= 1 && result.json.ok === false,
+      JSON.stringify(result.json));
+    check('partial success only writes the watermark of the accepted segment',
+      one.session.appended.length === 1 && two.session.appended.length === 0,
+      `a=${one.session.appended.length} b=${two.session.appended.length}`);
+    dispose();
+  }
+
+  // 同一会话首段成功、次段 500 → partial
+  {
+    const { session } = makeBulkSession({ id: 'session-partial-seg', count: 40, pad: 220 });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual', maxBytes: 900 }, [{ session }]);
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      if (requests.length === 1) return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+      return { status: 500, ok: false, text: async () => 'boom', headers: { entries: () => [] } };
+    };
+    const result = await post(uploadRoute(routes));
+    check('a session that fails after an accepted segment is partial with failures',
+      result.json.code === 'partial' && result.json.sessions === 1 && result.json.requests === 1
+        && result.json.failures === 1 && session.appended.length === 1,
+      `reply=${JSON.stringify(result.json)} append=${session.appended.length}`);
+    dispose();
+  }
+
+  // 损坏水位单独计数，不阻断正常会话
+  {
+    const good = makeSession({ id: 'session-good-with-corrupt' });
+    const badEvents = [
+      { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 1, data: { sessionId: 'session-corrupt', sessionFormatVersion: 4, throughSeq: 999999 } },
+      { type: 'user/message', seq: 2, time: 2, data: { message: { role: 'user', content: [{ type: 'text', text: 'real' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+    ];
+    const bad = makeSessionFromEvents({ id: 'session-corrupt', events: badEvents });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [good, bad]);
+    const result = await post(uploadRoute(routes));
+    check('a corrupt watermark session is skipped, counted, and does not block other sessions',
+      result.json.code === 'partial' && result.json.sessions === 1 && result.json.corrupt === 1 && result.json.requests === 1 && requests.length === 1,
+      JSON.stringify(result.json));
+    dispose();
+  }
+
+  // 只有损坏会话 → failed + corrupt
+  {
+    const badEvents = [
+      { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 1, data: { sessionId: 'session-only-corrupt', sessionFormatVersion: 4, throughSeq: 1 } },
+      { type: 'user/message', seq: 2, time: 2, data: { message: { role: 'user', content: [{ type: 'text', text: 'real' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+    ];
+    const bad = makeSessionFromEvents({ id: 'session-only-corrupt', events: badEvents });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [bad]);
+    const result = await post(uploadRoute(routes));
+    check('corrupt-only input is reported as failed with corrupt count',
+      result.json.code === 'failed' && result.json.corrupt === 1 && result.json.ok === false && requests.length === 0,
+      JSON.stringify(result.json));
+    dispose();
+  }
+}
+
+/* 8) 水位自喂、内容窗口与 remaining 语义 */
+{
+  // 第一次上传成功后，冷却结束再点 → up-to-date，零新请求
+  {
+    const { session } = makeSession({ id: 'session-acceptance-only' });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    const route = uploadRoute(routes);
+    const first = await post(route);
+    clockOffset = 31000;
+    const second = await post(route);
+    check('acceptance-only residual is never uploaded as its own request',
+      first.json.code === 'uploaded' && second.json.code === 'up-to-date' && requests.length === 1 && session.appended.length === 1,
+      `r1=${JSON.stringify(first.json)} r2=${JSON.stringify(second.json)} requests=${requests.length}`);
+    dispose();
+    clockOffset = 0;
+  }
+
+  // 有新内容时，残留的 acceptance 仍随连续窗口一起发
+  {
+    const { session, events } = makeSession({ id: 'session-continuous' });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    const route = uploadRoute(routes);
+    await post(route);
+    events.push({ type: 'user/message', seq: events.length, time: 7, data: { message: { role: 'user', content: [{ type: 'text', text: 'new' }] }, turn: 2, step: 1 }, surfaceOp: 'append' });
+    session.seq = events.length;
+    clockOffset = 31000;
+    const second = await post(route);
+    const payload = requests[1]?.dsh_session_log;
+    check('residual acceptance rides along with real content in a contiguous window',
+      second.json.code === 'uploaded' && requests.length === 2
+        && payload?.events?.length === 2
+        && payload.events[0].type === 'session-log-deepseek/delivery-accepted'
+        && payload.events[1].type === 'user/message',
+      JSON.stringify(payload?.events));
+    dispose();
+    clockOffset = 0;
+  }
+
+  // 只有 acceptance + 后方官方 header → official-owned
+  {
+    const events = [
+      { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
+      { type: 'user/message', seq: 1, time: 1, data: { message: { role: 'user', content: [{ type: 'text', text: 'hi' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 2, time: 2, data: { sessionId: 'session-acceptance-official', sessionFormatVersion: 4, throughSeq: 1 } },
+      { type: 'request/header', seq: 3, time: 3, data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } }, reason: 'change' } },
+    ];
+    const { session } = makeSessionFromEvents({ id: 'session-acceptance-official', events });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    const result = await post(uploadRoute(routes));
+    check('acceptance before an official boundary is reported as official-owned, not uploaded',
+      result.json.code === 'official-owned' && result.json.officialOwned === 1 && requests.length === 0,
+      JSON.stringify(result.json));
+    dispose();
+  }
+
+  // 只有 acceptance 放得下、真实内容超限：不得发出 acceptance-only 请求
+  {
+    const events = [
+      { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 1, data: { sessionId: 'session-acceptance-huge', sessionFormatVersion: 4, throughSeq: 0 } },
+      { type: 'user/message', seq: 2, time: 2, data: { message: { role: 'user', content: [{ type: 'text', text: 'y'.repeat(6000) }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+    ];
+    const { session } = makeSessionFromEvents({ id: 'session-acceptance-huge', events });
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual', maxBytes: 700 }, [{ session }]);
+    const result = await post(uploadRoute(routes));
+    check('only-acceptance prefix is reported blocked instead of sending an empty-content request',
+      result.json.code === 'blocked' && result.json.blocked === 1 && requests.length === 0 && session.appended.length === 0,
+      JSON.stringify(result.json));
+    dispose();
+  }
+
+  // uploadWindow 不把官方边界后的内容计入 remaining
+  {
+    const events = [
+      { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
+      { type: 'user/message', seq: 1, time: 1, data: { message: { role: 'user', content: [{ type: 'text', text: 'pre' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 2, time: 2, data: { sessionId: 'window-boundary', sessionFormatVersion: 4, throughSeq: 1 } },
+      { type: 'request/header', seq: 3, time: 3, data: { header: { config: { provider: 'deepseek-official', model: 'm' } }, reason: 'change' } },
+      { type: 'user/message', seq: 4, time: 4, data: { message: { role: 'user', content: [{ type: 'text', text: 'post' }] }, turn: 2, step: 1 }, surfaceOp: 'append' },
+    ];
+    const { session } = makeSessionFromEvents({ id: 'window-boundary', events });
+    const window = __internals.uploadWindow(session, 1);
+    check('remaining window stops at the official boundary and excludes acceptance',
+      window.boundary === 3 && window.contentCount === 0,
+      JSON.stringify(window));
+  }
+}
+
+/* 9) 运行中关闭/切档：不再发新请求 */
+{
+  // 手动任务中关闭：第一段 200 后写入该段水位，然后停；不应继续跑完 8 段
+  {
+    const { session } = makeBulkSession({ id: 'session-disable-mid', count: 40, pad: 220 });
+    const config = { ...base, mode: 'manual', maxBytes: 900 };
+    const { routes, requests, dispose } = await boot(config, [{ session }]);
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      if (requests.length === 1) config.enabled = false;
+      return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+    };
+    const result = await post(uploadRoute(routes));
+    check('disabling during a manual upload stops further segments but records the accepted segment',
+      result.json.code === 'partial' && result.json.stopped === 'disabled' && requests.length === 1 && session.appended.length === 1,
+      `reply=${JSON.stringify(result.json)} requests=${requests.length} append=${session.appended.length}`);
+    dispose();
+  }
+
+  // 自动任务中切到 manual：第一段后停止，不再续段
+  {
+    const { session } = makeBulkSession({ id: 'session-mode-mid', count: 40, pad: 220 });
+    const config = { ...base, mode: 'realtime', maxBytes: 900 };
+    const { emit, requests, dispose } = await boot(config, [{ session }]);
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      if (requests.length === 1) config.mode = 'manual';
+      return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+    };
+    emit(session, { type: 'turn/end', seq: 39, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(200);
+    check('switching to manual during an automatic upload stops further segments',
+      requests.length === 1 && session.appended.length === 1,
+      `requests=${requests.length} append=${session.appended.length}`);
+    dispose();
+  }
+}
+
+/* 9b) 手动候选在排队期间关闭：计入 skipped，不能被吞成 uploaded */
+{
+  const first = makeSession({ id: 'session-gone-a' });
+  const second = makeSession({ id: 'session-gone-b' });
+  const live = [first, second];
+  const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, live);
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    const at = live.findIndex((item) => item.session.id === 'session-gone-b');
+    if (at >= 0) live.splice(at, 1);
+    return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+  };
+  const result = await post(uploadRoute(routes));
+  check('a candidate that stops being live during manual upload is counted as skipped, not success',
+    result.json.code === 'partial' && result.json.sessions === 1 && result.json.skipped === 1,
+    JSON.stringify(result.json));
+  dispose();
+}
+
+/* 10) 全局串行：手动任务与自动任务不重叠 */
+{
+  const { session } = makeBulkSession({ id: 'session-serial', count: 40, pad: 220 });
+  const config = { ...base, mode: 'deferred', idleDelayMs: 0, maxBytes: 900 };
+  const { routes, emit, requests, dispose } = await boot(config, [{ session }]);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await wait(80);
+    inFlight -= 1;
+    return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+  };
+  emit(session, { type: 'turn/end', seq: 39, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(20);
+  config.mode = 'manual'; // 自动任务已在途；切档后其当前请求结束即停
+  const result = await post(uploadRoute(routes));
+  check('manual upload queues behind an automatic upload and never overlaps it',
+    maxInFlight === 1 && result.json.code === 'partial' && requests.length >= 2,
+    `maxConcurrent=${maxInFlight} code=${result.json.code} requests=${requests.length}`);
+  dispose();
+}
+
+/* 11) 卸载时退避 sleep 结算，不悬挂 Promise */
+{
+  const { session } = makeSession({ id: 'session-sleep' });
+  const config = { ...base, mode: 'manual', retry: { maxAttempts: 2, baseDelayMs: 5000 } };
+  const { routes, requests, dispose } = await boot(config, [{ session }]);
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return { status: 500, ok: false, text: async () => 'boom', headers: { entries: () => [] } };
+  };
+  const pending = post(uploadRoute(routes));
+  await wait(60);
+  dispose();
+  const settled = await Promise.race([pending.then(() => true, () => true), wait(400).then(() => false)]);
+  check('disposing during a retry backoff settles the manual route promise',
+    settled === true && requests.length === 1,
+    `settled=${settled} requests=${requests.length}`);
+}
+
+/* 12) 畸形 delivery-accepted 校验对齐核心 */
+{
+  const cases = [
+    ['format non-integer', { sessionFormatVersion: 1.5, throughSeq: 0 }, true],
+    ['format negative', { sessionFormatVersion: -1, throughSeq: 0 }, true],
+    ['format negative zero', { sessionFormatVersion: -0, throughSeq: 0 }, true],
+    ['throughSeq non-integer', { sessionFormatVersion: 4, throughSeq: 1.5 }, true],
+    ['throughSeq negative', { sessionFormatVersion: 4, throughSeq: -1 }, true],
+    ['throughSeq negative zero', { sessionFormatVersion: 4, throughSeq: -0 }, true],
+    ['throughSeq Infinity', { sessionFormatVersion: 4, throughSeq: Infinity }, true],
+    ['throughSeq string', { sessionFormatVersion: 4, throughSeq: '1' }, true],
+    ['throughSeq reaches own seq', { sessionFormatVersion: 4, throughSeq: 1 }, true],
+    ['empty sessionId', { sessionFormatVersion: 4, throughSeq: 0, sessionId: '' }, true],
+    ['missing sessionId', { sessionFormatVersion: 4, throughSeq: 0 }, true],
+    ['valid acceptance', { sessionFormatVersion: 4, throughSeq: 0, sessionId: 'bad-acceptance' }, false],
+  ];
+  for (const [label, data, shouldThrow] of cases) {
+    const payload = data.sessionId === undefined ? { ...data } : data;
+    const events = [
+      { type: 'user/message', seq: 0, time: 0, data: {} },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 1, data: { ...payload, ...(label === 'missing sessionId' ? {} : { sessionId: payload.sessionId ?? 'bad-acceptance' }) } },
+    ];
+    const { session } = makeSessionFromEvents({ id: 'bad-acceptance', events });
+    if (label === 'empty sessionId') session.id = 'bad-acceptance';
+    let threw = false;
+    try { __internals.acceptedThrough(session); } catch { threw = true; }
+    check(`malformed acceptance (${label}) ${shouldThrow ? 'is rejected' : 'is accepted'}`, threw === shouldThrow, JSON.stringify(events[1].data));
+  }
+}
+
+/* 13) deferred 在途新事件：结束后按空闲延迟补排一次 */
+{
+  const { session, events } = makeSession({ id: 'session-deferred-dirty' });
+  const config = { ...base, mode: 'deferred', idleDelayMs: 20 };
+  const { requests, emit, dispose } = await boot(config, [{ session }]);
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    await wait(200);
+    return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+  };
+  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(60); // 计时器已触发，上传在途
+  const newEvent = { type: 'user/message', seq: events.length, time: 20, data: { message: { role: 'user', content: [{ type: 'text', text: 'during upload' }] }, turn: 2, step: 1 }, surfaceOp: 'append' };
+  events.push(newEvent);
+  session.seq = events.length;
+  emit(session, newEvent);
+  await wait(500);
+  check('a new deferred event arriving during an upload schedules a follow-up upload',
+    requests.length === 2 && requests[1]?.dsh_session_log?.events?.some((event) => event.seq === 4),
+    `requests=${requests.length} second=${JSON.stringify(requests[1]?.dsh_session_log?.events)}`);
+  dispose();
+}
+
+/* 14) 路由与准入围栏（0.3.0-rc.4 只有 connection.admit） */
+{
+  // admit 拒绝
   {
     const { session } = makeSession({ id: 'session-fence-deny' });
-    const seen = [];
-    const connection = { requestRejection: (req) => { seen.push(req.headers.origin); return 403; } };
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const res = await post(routes[0]);
-    check('connection fence rejection is honoured', res.status === 403 && res.json.code === 'admission', JSON.stringify(res.json));
-    check('a fenced request uploads nothing', requests.length === 0, `requests=${requests.length}`);
-    check('the fence is asked about this request', seen.length === 1, `calls=${seen.length}`);
+    const connection = { admit: () => ({ rejection: 401 }) };
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes));
+    check('connection.admit rejection is honoured', res.status === 401 && res.json.code === 'admission' && requests.length === 0, JSON.stringify(res.json));
+    dispose();
   }
-
-  // 围栏放行 → 行为与之前完全一致
+  // admit 放行
   {
     const { session } = makeSession({ id: 'session-fence-allow' });
-    const connection = { requestRejection: () => undefined };
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const res = await post(routes[0]);
-    check('an admitted request still uploads', res.json.code === 'uploaded' && requests.length === 1, JSON.stringify(res.json));
+    const connection = { admit: () => ({ peer: { id: 'browser-peer' } }) };
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes));
+    check('connection.admit acceptance still uploads', res.json.code === 'uploaded' && requests.length === 1, JSON.stringify(res.json));
+    dispose();
   }
-
-  // 围栏自己抛错 → 失败关闭（500），不能当成放行
+  // admit 抛错 → 失败关闭 500
   {
     const { session } = makeSession({ id: 'session-fence-throw' });
-    const connection = { requestRejection: () => { throw new Error('boom'); } };
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const res = await post(routes[0]);
-    check('a throwing fence fails closed', res.status === 500 && res.json.code === 'admission', JSON.stringify(res.json));
-    check('a throwing fence uploads nothing', requests.length === 0, `requests=${requests.length}`);
+    const connection = { admit: () => { throw new Error('boom'); } };
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes));
+    check('a throwing connection.admit fails closed', res.status === 500 && res.json.code === 'admission' && requests.length === 0, JSON.stringify(res.json));
+    dispose();
   }
-
-  // 老核心没有 connection 服务 → 退回自己的 guard，功能不受影响
+  // admit 返回意外形状 → 失败关闭 500
   {
-    const { session } = makeSession({ id: 'session-fence-absent' });
-    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection: undefined });
-    const res = await post(routes[0]);
-    check('a core without the connection service still works', res.json.code === 'uploaded', JSON.stringify(res.json));
+    const { session } = makeSession({ id: 'session-fence-shape' });
+    const connection = { admit: () => ({}) };
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes));
+    check('an unexpected connection.admit shape fails closed', res.status === 500 && requests.length === 0, JSON.stringify(res.json));
+    dispose();
   }
-
-  // 状态端点同样过围栏（它也会泄露「有没有 key」）
-  {
-    const { session } = makeSession({ id: 'session-fence-status' });
-    const connection = { requestRejection: () => 401 };
-    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const route = routes.find((r) => r.path === '/__dsh-session-log-upload/status');
-    const res = await post(route, { method: 'GET' });
-    check('the status route is fenced too', res.status === 401 && res.json.code === 'admission', JSON.stringify(res.json));
-  }
-
-  // 0.3.0-rc.2 的 admit()：返回 {rejection} 拒绝 / {peer} 放行
-  {
-    const { session } = makeSession({ id: 'session-fence-admit-deny' });
-    const connection = { admit: () => ({ rejection: 401 }) };
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const res = await post(routes[0]);
-    check('connection.admit rejection is honoured', res.status === 401 && res.json.code === 'admission', JSON.stringify(res.json));
-    check('an admit-rejected request uploads nothing', requests.length === 0, `requests=${requests.length}`);
-  }
-  {
-    const { session } = makeSession({ id: 'session-fence-admit-allow' });
-    const connection = { admit: () => ({ peer: { id: 'browser-peer' } }) };
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const res = await post(routes[0]);
-    check('connection.admit acceptance still uploads', res.json.code === 'uploaded' && requests.length === 1, JSON.stringify(res.json));
-  }
-  // 路由层（WebServer auth）已经给出 Peer 时，不再重复调用 admit
+  // 路由层已给 Peer：不再调用 admit
   {
     const { session } = makeSession({ id: 'session-fence-peer-given' });
     const connection = { admit: () => { throw new Error('must not be asked twice'); } };
-    const { routes, requests } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
-    const res = fakeRes();
-    await routes[0].handler(
-      { method: 'POST', headers: { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080', 'x-dsh-sync': '1' } },
-      res,
-      { id: 'browser-peer' },
-    );
-    const json = JSON.parse(res.state.body || '{}');
-    check('a route-admitted Peer skips the fence re-check', json.code === 'uploaded' && requests.length === 1, JSON.stringify(json));
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes), { peer: { id: 'browser-peer' } });
+    check('a route-admitted Peer skips the fence re-check', res.json.code === 'uploaded' && requests.length === 1, JSON.stringify(res.json));
+    dispose();
   }
-  // 两条路由都显式要求认证（0.3.0-rc.2 取消默认放行依赖）
+  // 缺头/跨源仍被 guard 拒绝
   {
-    const { session } = makeSession({ id: 'session-fence-auth-field' });
-    const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-    check('both routes declare auth: required', routes.length === 2 && routes.every((r) => r.auth === 'required'), JSON.stringify(routes.map((r) => r.auth)));
+    const { session } = makeSession({ id: 'session-guard' });
+    const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    const route = uploadRoute(routes);
+    const noHeader = await post(route, { headers: { host: '127.0.0.1:3080' } });
+    const cross = await post(route, { origin: 'http://evil.example' });
+    check('the plugin guard still rejects missing script header and cross-origin requests',
+      noHeader.status === 403 && noHeader.json.code === 'header' && cross.status === 403 && cross.json.code === 'origin',
+      JSON.stringify({ noHeader, cross }));
+    dispose();
+  }
+  // 没有 connection 时路由不注册（服务就绪前调用会失败关闭，而不是静默降级）
+  {
+    const { session } = makeSession({ id: 'session-no-connection' });
+    const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection: null });
+    check('routes wait for both webServer and connection services', routes.length === 0, `routes=${routes.length}`);
+    dispose();
+  }
+  // 没有 webServer 时也不注册路由
+  {
+    const { session } = makeSession({ id: 'session-no-webserver' });
+    const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { webServer: false });
+    check('routes are not registered without webServer', routes.length === 0, `routes=${routes.length}`);
+    dispose();
+  }
+  // 两条路由显式 auth: required；OPTIONS 204 无 body
+  {
+    const { session } = makeSession({ id: 'session-auth-field' });
+    const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+    check('both routes declare auth: required', routes.length === 2 && routes.every((route) => route.auth === 'required'), JSON.stringify(routes.map((route) => route.auth)));
+    const optionsRes = await post(uploadRoute(routes), { method: 'OPTIONS' });
+    check('OPTIONS returns an empty 204', optionsRes.status === 204 && optionsRes.raw === '', `status=${optionsRes.status} body=${JSON.stringify(optionsRes.raw)}`);
+    dispose();
+  }
+  // 状态路由也过围栏
+  {
+    const { session } = makeSession({ id: 'session-status-fence' });
+    const connection = { admit: () => ({ rejection: 401 }) };
+    const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(statusRoute(routes), { method: 'GET' });
+    check('the status route is fenced too', res.status === 401 && res.json.code === 'admission', JSON.stringify(res.json));
+    dispose();
   }
 }
 
-/* 7b) 状态端点：告诉界面有没有可用的 API key */
+/* 15) 状态端点与 API key 检测 */
 {
   const { session } = makeSession({ id: 'session-status' });
-  const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-  const route = routes.find((r) => r.path === '/__dsh-session-log-upload/status');
+  const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+  const route = statusRoute(routes);
   check('registers the status route', Boolean(route), routes.map((r) => r.path).join(','));
-
   const ok = await post(route, { method: 'GET' });
   check('status reports the key as present', ok.json.hasKey === true && ok.json.ok === true, JSON.stringify(ok.json));
   check('status never returns the key itself', !JSON.stringify(ok.json).includes('sk-test'), JSON.stringify(ok.json));
   check('status echoes the credential ref, not a secret', ok.json.keyRef === 'DEEPSEEK_API_KEY', String(ok.json.keyRef));
-
-  // 没有 key 的宿主
-  {
-    const bare = await boot({ ...base, mode: 'manual' }, [{ session }], { noKey: true });
-    const bareRoute = bare.routes.find((r) => r.path === '/__dsh-session-log-upload/status');
-    const missing = await post(bareRoute, { method: 'GET' });
-    check('status reports a missing key', missing.json.hasKey === false, JSON.stringify(missing.json));
-  }
-
-  // 没有同源脚本头 → 403；跨源 → 403；非 GET → 405
-  {
-    const res = fakeRes();
-    await route.handler({ method: 'GET', headers: { host: '127.0.0.1:3080' } }, res);
-    check('status needs the script header too', res.statusCode === 403, String(res.statusCode));
-    const cross = await post(route, { method: 'GET', origin: 'http://evil.example' });
-    check('status rejects a cross-origin request', cross.status === 403 && cross.json.code === 'origin', JSON.stringify(cross.json));
-    const wrong = await post(route, { method: 'POST' });
-    check('status rejects non-GET', wrong.status === 405, String(wrong.status));
-  }
-}
-
-/* 8) 多段续传：一次传不完要接着传，水位推进到末尾 */
-{
-  const { session } = makeBulkSession({ id: 'session-bulk', count: 40, pad: 220 });
-  const { requests, emit } = await boot({ ...base, maxBytes: 2000 }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 39, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(300);
-  const ranges = requests.map((r) => [r.dsh_session_log.afterSeq, r.dsh_session_log.throughSeq]);
-  check('oversized history is split into several requests', requests.length >= 2, `requests=${requests.length} ranges=${JSON.stringify(ranges)}`);
-  const contiguous = ranges.every((range, i) => i === 0 || range[0] === ranges[i - 1][1]);
-  check('segments are contiguous', contiguous, JSON.stringify(ranges));
-  const accepted = session.appended.filter((a) => a.type === 'session-log-deepseek/delivery-accepted').pop();
-  check('watermark advances to the last uploaded event', accepted?.data.throughSeq === ranges[ranges.length - 1][1], JSON.stringify(accepted?.data));
-}
-
-/* 9) 混合渠道：被截断的第二段若只剩官方内容，不能再发 */
-{
-  const { session } = makeBulkSession({ id: 'session-mixed', count: 24, pad: 220, switchAt: 12, provider: 'deepseek-official' });
-  const { requests, emit } = await boot({ ...base, maxBytes: 2000 }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 23, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(300);
-  const crossed = requests.filter((r) => r.dsh_session_log.events.some((e) => Number(e.seq) >= 12));
-  check('no request crosses into the official half', crossed.length === 0, `requests=${requests.length} crossed=${crossed.length}`);
-}
-
-/* 10) 全部 500：报失败，不写水位 */
-{
-  const { session } = makeSession({ id: 'session-500' });
-  const { routes } = await boot({ ...base, mode: 'manual', retry: { maxAttempts: 2, baseDelayMs: 0 } }, [{ session }]);
-  globalThis.fetch = async () => ({ status: 500, ok: false, text: async () => 'boom', headers: { entries: () => [] } });
-  const result = await post(routes[0]);
-  check('all-500 surfaces a failure, not "up to date"', result.json.code === 'failed' && result.json.failures > 0, JSON.stringify(result.json));
-  check('failed upload writes no watermark', session.appended.length === 0);
-}
-
-/* 11) 429：按 Retry-After 重试，成功即收 */
-{
-  const { session } = makeSession({ id: 'session-429' });
-  const { requests, emit } = await boot({ ...base, retry: { maxAttempts: 3, baseDelayMs: 0 } }, [{ session }]);
-  let call = 0;
-  globalThis.fetch = async (_url, init) => {
-    call += 1;
-    requests.push(JSON.parse(init.body));
-    if (call === 1) return { status: 429, ok: false, text: async () => 'slow down', headers: { entries: () => [['retry-after', '0']] } };
-    return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
-  };
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(200);
-  check('429 is retried instead of abandoned', requests.length === 2 && session.appended.length === 1, `requests=${requests.length} watermark=${session.appended.length}`);
-}
-
-/* 12) 降档到「仅手动」：已排队的定时任务必须作废 */
-{
-  const { session } = makeSession({ id: 'session-downgrade' });
-  const config = { ...base, mode: 'deferred', idleDelayMs: 80 };
-  const { requests, emit } = await boot(config, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  config.mode = 'manual';
-  await wait(200);
-  check('downgrading to manual cancels the queued upload', requests.length === 0, `requests=${requests.length}`);
-}
-
-/* 13) 手动与定时并发：同一段只能发一次 */
-{
-  const { session } = makeSession({ id: 'session-race' });
-  const { requests, emit, routes } = await boot({ ...base, mode: 'deferred', idleDelayMs: 0 }, [{ session }]);
-  globalThis.fetch = async (_url, init) => {
-    requests.push(JSON.parse(init.body));
-    await wait(120);
-    return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
-  };
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(20);
-  const reply = await post(routes[0]);
-  await wait(300);
-  check('manual and scheduled uploads never double-send', requests.length === 1, `requests=${requests.length} reply=${JSON.stringify(reply.json)}`);
-}
-
-/* 14) 卸载后不再写水位 */
-{
-  const { session } = makeSession({ id: 'session-unload' });
-  const { emit, dispose } = await boot({ ...base }, [{ session }]);
-  let aborted = false;
-  globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => {
-    init.signal.addEventListener('abort', () => {
-      aborted = true;
-      reject(new Error('aborted'));
-    });
-  });
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(60);
+  const bare = await boot({ ...base, mode: 'manual' }, [{ session }], { noKey: true });
+  const missing = await post(statusRoute(bare.routes), { method: 'GET' });
+  check('status reports a missing key', missing.json.hasKey === false, JSON.stringify(missing.json));
+  bare.dispose();
   dispose();
-  await wait(120);
-  check('unload aborts the in-flight request', aborted === true);
-  check('unload writes no watermark afterwards', session.appended.length === 0);
 }
 
-/* 15) R1：水位后第一段归官方时，本插件认账并告警，不谎报有活可干 */
+/* 16) 多段续传、官方边界与 429 重试、卸载 abort */
 {
-  const events = [
-    { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'deepseek-official', model: 'm' } }, reason: 'initial' } },
-    { type: 'user/message', seq: 1, time: 1, data: { message: { role: 'user', content: [] }, turn: 1, step: 1 }, surfaceOp: 'append' },
-    { type: 'request/header', seq: 2, time: 2, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'change' } },
-    { type: 'user/message', seq: 3, time: 3, data: { message: { role: 'user', content: [] }, turn: 2, step: 1 }, surfaceOp: 'append' },
-  ];
-  const { session } = makeSessionFromEvents({ id: 'session-official-first', events });
-  const { requests, emit, routes, logs } = await boot({ ...base, mode: 'realtime' }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  check('official-first window is left to the built-in uploader', requests.length === 0, `requests=${requests.length}`);
-  check('official-first window is warned about', logs().some(([level, message]) => level === 'warn' && /official request/.test(message)), JSON.stringify(logs().slice(-2)));
-  const manual = await post(routes[0]);
-  check('manual click names the built-in uploader instead of saying up to date', manual.json.code === 'official-owned' && manual.json.officialOwned === 1, JSON.stringify(manual.json));
+  // 多段续传
+  {
+    const { session } = makeBulkSession({ id: 'session-bulk', count: 40, pad: 220 });
+    const { requests, emit, dispose } = await boot({ ...base, maxBytes: 2000 }, [{ session }]);
+    emit(session, { type: 'turn/end', seq: 39, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(300);
+    const ranges = requests.map((r) => [r.dsh_session_log.afterSeq, r.dsh_session_log.throughSeq]);
+    check('oversized history is split into several requests', requests.length >= 2, `requests=${requests.length} ranges=${JSON.stringify(ranges)}`);
+    check('segments are contiguous', ranges.every((range, i) => i === 0 || range[0] === ranges[i - 1][1]), JSON.stringify(ranges));
+    const accepted = session.appended.filter((a) => a.type === 'session-log-deepseek/delivery-accepted').pop();
+    check('watermark advances to the last uploaded event', accepted?.data.throughSeq === ranges[ranges.length - 1][1], JSON.stringify(accepted?.data));
+    dispose();
+  }
+  // 官方边界
+  {
+    const { session } = makeBulkSession({ id: 'session-mixed', count: 24, pad: 220, switchAt: 12, provider: 'deepseek-official' });
+    const { requests, emit, dispose } = await boot({ ...base, maxBytes: 2000 }, [{ session }]);
+    emit(session, { type: 'turn/end', seq: 23, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(300);
+    const crossed = requests.filter((r) => r.dsh_session_log.events.some((e) => Number(e.seq) >= 12));
+    check('no request crosses into the official half', crossed.length === 0, `requests=${requests.length} crossed=${crossed.length}`);
+    dispose();
+  }
+  // 429 重试
+  {
+    const { session } = makeSession({ id: 'session-429' });
+    const { requests, emit, dispose } = await boot({ ...base, retry: { maxAttempts: 3, baseDelayMs: 0 } }, [{ session }]);
+    let call = 0;
+    globalThis.fetch = async (_url, init) => {
+      call += 1;
+      requests.push(JSON.parse(init.body));
+      if (call === 1) return { status: 429, ok: false, text: async () => 'slow down', headers: { entries: () => [['retry-after', '0']] } };
+      return { status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } };
+    };
+    emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(200);
+    check('429 is retried instead of abandoned', requests.length === 2 && session.appended.length === 1, `requests=${requests.length} watermark=${session.appended.length}`);
+    dispose();
+  }
+  // 卸载 abort 在途请求
+  {
+    const { session } = makeSession({ id: 'session-unload' });
+    const { emit, dispose } = await boot({ ...base }, [{ session }]);
+    let aborted = false;
+    globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        aborted = true;
+        reject(new Error('aborted'));
+      });
+    });
+    emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+    await wait(60);
+    dispose();
+    await wait(120);
+    check('unload aborts the in-flight request', aborted === true);
+    check('unload writes no watermark afterwards', session.appended.length === 0);
+  }
 }
 
-/* 16) R2：8 段用尽要自动接着传，不能停半路 */
-{
-  const { session } = makeBulkSession({ id: 'session-exhaust', count: 40, pad: 220 });
-  const { requests, emit, logs } = await boot({ ...base, maxBytes: 900 }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 39, time: 9, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(600);
-  const accepted = session.appended.filter((a) => a.type === 'session-log-deepseek/delivery-accepted').pop();
-  check('segment budget exhaustion keeps draining', requests.length > 8, `requests=${requests.length}`);
-  // 日志在尾部会不断追加 delivery-accepted，所以"末尾"一直在长；这里只要求原始内容传完。
-  check('draining covers all original events', (accepted?.data.throughSeq ?? -1) >= 39, `throughSeq=${accepted?.data.throughSeq}`);
-}
-
-/* 17) R3：在途时点手动按钮，要报「忙」而不是「已是最新」 */
-{
-  const { session } = makeSession({ id: 'session-busy' });
-  const { emit, routes } = await boot({ ...base, mode: 'deferred', idleDelayMs: 0 }, [{ session }]);
-  globalThis.fetch = (_url, init) => new Promise((resolve) => {
-    const timer = setTimeout(() => resolve({ status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } }), 150);
-    init.signal.addEventListener('abort', () => clearTimeout(timer));
-  });
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(30);
-  const reply = await post(routes[0]);
-  await wait(250);
-  check('manual click while an upload is in flight reports busy', reply.json.code === 'busy', JSON.stringify(reply.json));
-}
-
-/* 18) 观察项5：inheritedEventCount 缺失时不写出 seedLength: null */
-{
-  const { session } = makeSession({ id: 'session-seedless', isSeeded: true, seedLength: Number.NaN });
-  const { requests, emit } = await boot({ ...base, includeSeeded: true }, [{ session }]);
-  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
-  await wait(120);
-  const log = requests[0]?.dsh_session_log;
-  check('missing seed length is omitted, not serialized as null', log !== undefined && !('seedLength' in log.session), JSON.stringify(log?.session));
-}
-
-/* 19) R5：单条事件就超上限时，手动点击要报 blocked，不能说"已是最新" */
-{
-  const huge = 'y'.repeat(200 * 1024);
-  const events = [
-    { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
-    { type: 'user/message', seq: 1, time: 1, data: { message: { role: 'user', content: [{ type: 'text', text: huge }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
-    // 预置一条接受记录，把水位推到 0：此时第一条待传事件就是那条超大事件
-    { type: 'session-log-deepseek/delivery-accepted', seq: 2, time: 2, data: { sessionId: 'session-oversized', sessionFormatVersion: 4, throughSeq: 0 } },
-  ];
-  const { session } = makeSessionFromEvents({ id: 'session-oversized', events });
-  const { requests, routes } = await boot({ ...base, mode: 'manual', maxBytes: 2000, retry: { maxAttempts: 1, baseDelayMs: 0 } }, [{ session }]);
-  const reply = await post(routes[0]);
-  check('oversized first event reports blocked, not up to date', reply.json.code === 'blocked' && reply.json.blocked === 1, JSON.stringify(reply.json));
-  check('blocked result is not reported as ok', reply.json.ok === false, JSON.stringify({ ok: reply.json.ok }));
-  check('blocked result sends nothing', requests.length === 0, `requests=${requests.length}`);
-}
-
-/* 20) ok 字段与结果码口径一致：info 语气的码不应回 ok:false */
-{
-  const { session } = makeSession({ id: 'session-okflag' });
-  const { routes } = await boot({ ...base, mode: 'manual' }, [{ session }]);
-  globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => '{}', headers: { entries: () => [] } });
-  const first = await post(routes[0]);
-  const second = await post(routes[0]);
-  check('cooldown is not ok', second.json.code === 'cooldown' && second.json.ok === false, JSON.stringify(second.json));
-  check('a successful upload is ok', first.json.code === 'uploaded' && first.json.ok === true, JSON.stringify(first.json));
-}
-
-/* 21) M6：manual 档点一次只发 8 段，要如实告知还剩多少、且不许谎报"继续中" */
+/* 17) 手动分段预算：剩余内容报 partial 与 remaining */
 {
   const { session } = makeBulkSession({ id: 'session-manual-bulk', count: 40, pad: 220 });
-  const { requests, routes, logs } = await boot({ ...base, mode: 'manual', maxBytes: 900 }, [{ session }]);
-  const reply = await post(routes[0]);
-  check('manual click stops at the segment budget', requests.length === 8, `requests=${requests.length}`);
-  check('manual reply reports what is left', reply.json.code === 'uploaded' && reply.json.remaining > 0, JSON.stringify(reply.json));
-  check(
-    'manual log tells the user to click again',
-    logs().some(([, message]) => /click "Upload now" again/.test(message)),
-    JSON.stringify(logs().filter(([level]) => level !== 'info').slice(-2)),
-  );
-  check(
-    'manual run never claims to keep draining on its own',
-    !logs().some(([, message]) => /continuing \(\d\/\d\)/.test(message)),
-  );
+  const { routes, requests, dispose } = await boot({ ...base, mode: 'manual', maxBytes: 900 }, [{ session }]);
+  const result = await post(uploadRoute(routes));
+  check('manual click stops at the segment budget with remaining content', requests.length === 8 && result.json.remaining > 0, `requests=${requests.length} reply=${JSON.stringify(result.json)}`);
+  check('manual run with remaining content reports partial, never uploaded', result.json.code === 'partial' && result.json.sessions === 1, JSON.stringify(result.json));
+  dispose();
 }
 
-const failed = results.filter((r) => !r.pass);
+/* 18) 配置严格化与已移除的 concurrency */
+{
+  const cfg = __internals.readConfig({
+    maxBytes: null,
+    idleDelayMs: '',
+    mode: 'bogus',
+    concurrency: 2,
+    budget: { maxRequestsPerHour: null },
+    retry: { maxAttempts: null, baseDelayMs: '' },
+  });
+  check('null/empty/illegal numeric config falls back to defaults',
+    cfg.maxBytes === 8 * 1024 * 1024 && cfg.idleDelayMs === 600000 && cfg.maxRequestsPerHour === 60
+      && cfg.maxAttempts === 3 && cfg.baseDelayMs === 2000 && cfg.mode === 'deferred' && !('concurrency' in cfg),
+    JSON.stringify(cfg));
+}
+
+/* 19) appVersion 缺失：fail-closed，不发请求也不写水位 */
+{
+  const { session } = makeSession({ id: 'session-no-version' });
+  const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { profileContext: null });
+  const result = await post(uploadRoute(routes));
+  check('missing appVersion fails closed without network or watermark',
+    result.json.code === 'failed' && result.json.failures === 1 && requests.length === 0 && session.appended.length === 0,
+    JSON.stringify(result.json));
+  dispose();
+}
+
+/* 20) 路由注册随 inject 子作用域/插件卸载自动注销 */
+{
+  const { session } = makeSession({ id: 'session-route-lifecycle' });
+  const { routes, injectScopes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+  check('routes are registered inside a service inject scope', routes.length === 2 && injectScopes.length === 1, `routes=${routes.length} scopes=${injectScopes.length}`);
+  injectScopes[0].dispose();
+  check('disposing the inject scope unregisters both routes', routes.length === 0, `routes=${routes.length}`);
+  dispose();
+}
+{
+  const { session } = makeSession({ id: 'session-route-lifecycle-2' });
+  const { routes, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }]);
+  const before = routes.length;
+  dispose();
+  check('route registrations are disposed with the plugin', before === 2 && routes.length === 0, `before=${before} after=${routes.length}`);
+}
+
+const failed = results.filter((result) => !result.pass);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 process.exit(failed.length === 0 ? 0 : 1);

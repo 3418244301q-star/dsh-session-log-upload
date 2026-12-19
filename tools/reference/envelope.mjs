@@ -34,7 +34,7 @@ export function wireHeader(header, inheritedEventCount) {
   return out;
 }
 
-/** 核心 KNOWN_SESSION_EVENT_TYPES 的副本（@deepseek-ai/dsh-session 0.3.0-rc.2，65 条）。 */
+/** 核心 KNOWN_SESSION_EVENT_TYPES 的副本（@deepseek-ai/dsh-session 0.3.0-rc.4，65 条）。 */
 const KNOWN_EVENT_TYPES = new Set([
   'action-cards/decision', 'agent-preset/selected', 'agent/inbox/spliced',
   'approval/asked', 'approval/decided', 'approval/policy',
@@ -93,7 +93,7 @@ export function wireEvent(event) {
       return { ...common, type: event.type, surfaceOp: wireSurfaceOp(event.surfaceOp) };
     default:
       // 未知类型 + ignorable：核心会把插件的自定义 surfaceOp 原样透传（不展开成对象）。
-      // 已知类型（核心 known-event-types.js，0.3.0-rc.2 共 65 条）一律不带。
+      // 已知类型（核心 known-event-types.js，0.3.0-rc.4 共 65 条）一律不带。
       if (!KNOWN_EVENT_TYPES.has(event.type) && event.ignorable === true) {
         const out = { ...common, type: event.type };
         if (event.surfaceOp !== undefined) out.surfaceOp = event.surfaceOp;

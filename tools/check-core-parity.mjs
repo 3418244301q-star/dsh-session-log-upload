@@ -1,61 +1,120 @@
 /**
- * AUDIT-core-parity.mjs — 把 app.asar 里的核心包原样跑起来，与本插件的分段结果逐字节对账。
+ * 与核心包的线格式逐字节对账（仅 DSH 0.3.0-rc.4）。
  *
- * 背景：tools/check-envelope.mjs 是自比较（参考实现是插件的同源拷贝），证明不了与核心等价。
- * 「asar 打不开」这个前提是错的：app.asar 是一个 pickle —— 8 字节头 + JSON 目录 + 连续文件块。
- * 目录形式（app.asar/dsh/...）是虚拟路径，Node/shell 确实打不开；但按偏移读文件本体完全可行。
+ * 做法：读 DSH_CORE_DIR（或 app.asar）里的 @deepseek-ai/dsh-session-log-deepseek/lib/index.js，
+ * 仅把 @deepseek-ai import 换成等价 stub；核心侧 collectEnvironment 使用真实
+ * @deepseek-ai/dsh-host-environment 的结果（DSH_CORE_DIR 模式），插件侧使用真实
+ * collectHostFacts/buildEnvironment，然后比较核心 prepare() 与插件 segment() 的完整 JSON。
  *
- * 做法：读 asar 头 → 定位 dsh/node_modules/@deepseek-ai/dsh-session-log-deepseek/lib/index.js
- *      → 仅把三个 @deepseek-ai import 换成等价 stub（其余逐字保留）
- *      → import 它，用假 ctx 捕获 prepare()
- *      → 对同一批会话、同一水位、同一 maxBytes 比较 prepare() 与本插件 segment() 的 JSON 输出
- *
- * 不覆盖：插件独有的官方边界截断（stopBefore）与触发/调度逻辑——那些不属于核心。
- *
- * 用法：node tools/check-core-parity.mjs
- *       DSH_ASAR=<path/to/app.asar> node tools/check-core-parity.mjs   # 自定义安装位置
+ * 用法：DSH_CORE_DIR=<安装根目录，其下有 node_modules/@deepseek-ai/dsh> node tools/check-core-parity.mjs
+ *       DSH_ASAR=<path/to/app.asar> node tools/check-core-parity.mjs   # environment 退化为基础夹具
+ *       --limit N 只取前 N 个会话（本地调试/省内存；默认全量）
  */
 import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { openAsar } from './asar.mjs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { openAsar } from './asar.mjs';
 
+const SUPPORTED_CORE = '0.3.0-rc.4';
 const PLUGIN = new URL('../index.js', import.meta.url).href;
 const STORE = new URL('./reference/store.mjs', import.meta.url).href;
 
-let asar;
+function argValue(name) {
+  const at = process.argv.indexOf(name);
+  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1];
+  const inline = process.argv.find((arg) => arg.startsWith(`${name}=`));
+  return inline === undefined ? undefined : inline.slice(name.length + 1);
+}
+
 let coreVersion;
 let src;
 let knownList;
+let asar;
+let coreDir = null;
 try {
   if (process.env.DSH_CORE_DIR) {
     const dir = process.env.DSH_CORE_DIR;
+    coreDir = dir;
     coreVersion = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), 'utf8')).version;
     src = fs.readFileSync(path.join(dir, 'node_modules', '@deepseek-ai', 'dsh-session-log-deepseek', 'lib', 'index.js'), 'utf8');
     const knownSrc = fs.readFileSync(path.join(dir, 'node_modules', '@deepseek-ai', 'dsh-session', 'lib', 'types', 'known-event-types.js'), 'utf8');
     const start = knownSrc.indexOf('KNOWN_SESSION_EVENT_TYPES = new Set([');
     const end = knownSrc.indexOf(']);', start);
     if (start < 0 || end < 0) throw new Error('cannot locate KNOWN_SESSION_EVENT_TYPES in core dir');
-    knownList = [...knownSrc.slice(start, end).matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    knownList = [...knownSrc.slice(start, end).matchAll(/'([^']+)'/g)].map((match) => match[1]);
   } else {
     asar = openAsar();
-    /** 装机核心包版本：也报出来，省得靠猜「这份 asar 是哪个版本」。 */
     coreVersion = asar.version('dsh/node_modules/@deepseek-ai/dsh/package.json');
     src = asar.read('dsh/node_modules/@deepseek-ai/dsh-session-log-deepseek/lib/index.js');
-    /* 核心已知事件类型表：从 asar 里同包源码抄出的真实清单，不是插件里那张副本。 */
-    knownList = 'agent-preset/selected approval/asked approval/decided approval/policy assistant/attempt assistant/message command/done command/run compaction/end compaction/prune compaction/start compaction/summary deliverables/presented developer/message feedback/message-delete feedback/message-put feedback/record goal/change hook/invoked hook/result image/offload job/registered job/settled llm/retry llm/retry-started model/selection permission/preset plan/mode request/context request/header sandbox/mode schedule/change session-log-deepseek/delivery-accepted session/end-seed session/title session/title-llm-request step/end step/start subagent/catalog subagent/descriptor subagent/model-selection-policy system/message team/member team/task todo/write tool-workflow/agent-end tool-workflow/agent-start tool-workflow/run-end tool-workflow/run-start tool/call tool/ptc-dispatch tool/ptc-dispatch-start tool/result turn/end turn/start user/message web/deepseek-search-llm-request working-directory/change workspace/changes'.split(' ');
+    const knownSrc = asar.read('dsh/node_modules/@deepseek-ai/dsh-session/lib/types/known-event-types.js');
+    const start = knownSrc.indexOf('KNOWN_SESSION_EVENT_TYPES = new Set([');
+    const end = knownSrc.indexOf(']);', start);
+    if (start < 0 || end < 0) throw new Error('cannot locate KNOWN_SESSION_EVENT_TYPES in asar');
+    knownList = [...knownSrc.slice(start, end).matchAll(/'([^']+)'/g)].map((match) => match[1]);
   }
 } catch (error) {
   console.error(String(error.message ?? error));
   process.exit(2);
 }
-if (!src) {
-  console.error('core package not found');
+
+if (coreVersion !== SUPPORTED_CORE) {
+  console.error(`本插件只支持 DSH ${SUPPORTED_CORE}，当前核心是 ${coreVersion}`);
+  console.error('请用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.4 核心安装根目录（其下有 node_modules/@deepseek-ai/dsh）。');
   process.exit(2);
 }
 
 const platformName = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform;
+const { __internals } = await import(PLUGIN);
+
+/* 核心侧尽量用真正的 collectEnvironment 结果；插件侧用真正的 resolveAppVersion +
+ * collectHostFacts + buildEnvironment，让 environment 的差异能反映到逐字节比较里。 */
+let coreEnvironmentAttributes;
+let pluginEnvironment;
+let environmentSource;
+if (coreDir !== null) {
+  let hostEnvironment;
+  try {
+    hostEnvironment = await import(pathToFileURL(path.join(coreDir, 'node_modules', '@deepseek-ai', 'dsh-host-environment', 'lib', 'index.js')).href);
+    coreEnvironmentAttributes = await hostEnvironment.collectEnvironment({
+      timeoutMillis: 5000,
+      maxOutputBytes: 16384,
+      signal: new AbortController().signal,
+    });
+  } catch (error) {
+    console.error(`cannot load real core host environment: ${error?.message ?? error}`);
+    process.exit(2);
+  }
+  const anchor = path.join(coreDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+  const appVersion = __internals.resolveAppVersion({
+    get: (name) => (name === 'profileContext' ? { installAnchor: anchor } : undefined),
+  });
+  if (typeof appVersion !== 'string' || appVersion.length === 0) {
+    console.error('plugin resolveAppVersion failed for DSH_CORE_DIR');
+    process.exit(2);
+  }
+  if (appVersion !== coreVersion) {
+    console.error(`plugin resolved appVersion ${appVersion} != core ${coreVersion}`);
+    process.exit(2);
+  }
+  const hostFacts = await __internals.collectHostFacts();
+  pluginEnvironment = __internals.buildEnvironment({ appVersion, hostFacts });
+  if (pluginEnvironment === undefined) {
+    console.error('plugin buildEnvironment failed for DSH_CORE_DIR');
+    process.exit(2);
+  }
+  environmentSource = 'real core collectEnvironment + plugin collectHostFacts';
+} else {
+  coreEnvironmentAttributes = { os_name: platformName, os_version: `${process.platform} ${os.release()}`, app_arch: process.arch };
+  pluginEnvironment = {
+    appVersion: coreVersion,
+    osName: platformName,
+    osVersion: `${process.platform} ${os.release()}`,
+    appArch: process.arch,
+  };
+  environmentSource = 'base fixture (app.asar fallback)';
+}
+
 const preamble = [
   'const z = new Proxy(function () {}, { get: () => z, apply: () => z, set: () => true, construct: () => z });',
   'const brandString = (s) => s;',
@@ -63,9 +122,7 @@ const preamble = [
   'const SessionLogOffset = (n) => n;',
   'const SessionSeq = (n) => n;',
   'const APP_IDENTITY = { product: "deepseek-harness", version: ' + JSON.stringify(coreVersion) + ', url: "" };',
-  'const collectEnvironment = async () => ({ os_name: ' + JSON.stringify(platformName) + ', os_version: ' + JSON.stringify(`${process.platform} ${os.release()}`) + ', app_arch: process.arch });',
-  // dsh 0.2.2-rc.1 起核心把上传器改成 Service：构造时调 super(ctx, name) 再注册扩展，
-  // 用最小 Service 基类承接，直接 new 出实例即可捕获 prepare（不必走 ctx.plugin）。
+  'const collectEnvironment = async () => (' + JSON.stringify(coreEnvironmentAttributes) + ');',
   'class Service { constructor(ctx, name) { this.ctx = ctx; this.name = name; } }',
 ].join('\n');
 
@@ -81,76 +138,86 @@ if (/^import .*@deepseek-ai/m.test(src)) {
   process.exit(2);
 }
 
-const extracted = path.join(os.tmpdir(), 'core-extracted.mjs');
+const extracted = path.join(os.tmpdir(), `core-extracted-${process.pid}.mjs`);
 fs.writeFileSync(extracted, preamble + '\n' + src);
 
-const core = await import(pathToFileURL(extracted).href);
-/* 让插件按这份核心的版本构建 environment 块（与核心 prepare() 对齐）。 */
-const fakeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-parity-core-'));
-const fakePkg = path.join(fakeRoot, 'node_modules', '@deepseek-ai', 'dsh');
-fs.mkdirSync(path.join(fakePkg, 'lib'), { recursive: true });
-fs.writeFileSync(path.join(fakePkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: coreVersion }));
-const savedArgv = process.argv.slice();
-process.argv.push(path.join(fakePkg, 'lib', 'bin.js'));
-const { __internals } = await import(PLUGIN);
-process.argv.length = 0;
-process.argv.push(...savedArgv);
-fs.rmSync(fakeRoot, { recursive: true, force: true });
+let core;
+try {
+  core = await import(pathToFileURL(extracted).href);
+} finally {
+  try { fs.rmSync(extracted, { force: true }); } catch { /* ignore */ }
+}
+if (typeof core.SessionLogDeepSeekService !== 'function') {
+  console.error('core bundle has no SessionLogDeepSeekService; this plugin only targets DSH 0.3.0-rc.4');
+  process.exit(2);
+}
+
 const store = await import(STORE);
 
-let prepare = null;
-/**
- * 实际走的是哪条链路：`service` = 0.2.2-rc.1 起的 Cordis Service，
- * `apply` = 更早的 apply() 直连。核心再改名时，回落路径会在无人察觉的情况下换链路，
- * 所以把它打进摘要——「测的是不是你以为在测的东西」得是事实，不是记忆。
- */
-let branch = 'none';
-const byId = new Map();
+let currentSession = null;
 const ctx = {
-  logger: { warn() {} },
+  logger: { warn() {}, info() {}, debug() {}, error() {} },
   get: () => undefined,
   effect: (fn) => {
     const dispose = fn();
     return typeof dispose === 'function' ? dispose : () => {};
   },
   deepseekLlmApiExtensions: {
-    register: (field, impl) => { prepare = impl.prepare; },
+    register: (_field, impl) => { prepare = impl.prepare; },
     registerHeader: () => {},
   },
-  sessions: { get: (id) => byId.get(String(id)) },
+  sessions: { get: (id) => (currentSession !== null && String(currentSession.id) === String(id) ? currentSession : undefined) },
 };
+let prepare = null;
 
 function fakeSession(headerObj, events) {
-  const s = {
+  return {
     header: headerObj,
     id: headerObj.id,
     seq: events.length,
     inheritedEventCount: store.inheritedEventCount(events),
-    eventAt: (i) => events[i],
-    snapshotEvents: (f = 0) => events.filter((e) => Number(e.seq) >= Number(f)),
+    eventAt: (index) => events[index],
+    snapshotEvents: (from = 0) => events.filter((event) => Number(event.seq) >= Number(from)),
     append() {},
   };
-  byId.set(String(headerObj.id), s);
-  return s;
 }
 
-const files = store.listSessionFiles();
+const allFiles = store.listSessionFiles();
+const limitRaw = argValue('--limit');
+let files = allFiles;
+if (limitRaw !== undefined) {
+  const limit = Number(limitRaw);
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    console.error('--limit must be a non-negative integer');
+    process.exit(2);
+  }
+  files = files.slice(0, limit);
+}
+if (files.length === 0) {
+  console.error('PARITY-NOT-RUN: 0 个会话可读（检查 DSH_HOME、--limit 或语料目录）');
+  process.exit(2);
+}
+
+const pluginKnown = __internals.knownEventTypes;
+const coreKnown = new Set(knownList);
+const missingInPlugin = [...coreKnown].filter((name) => !pluginKnown.has(name));
+const extraInPlugin = [...pluginKnown].filter((name) => !coreKnown.has(name));
+console.log(`known events        plugin=${pluginKnown.size} core=${coreKnown.size} missing=${missingInPlugin.length} extra=${extraInPlugin.length}`);
+if (missingInPlugin.length > 0 || extraInPlugin.length > 0) {
+  console.error('known event type table is out of sync: ' + JSON.stringify({ missing: missingInPlugin, extra: extraInPlugin }));
+  process.exit(1);
+}
+
 let compared = 0;
 let mismatched = 0;
 let coreThrew = 0;
+let parseErrors = 0;
 const samples = [];
 
 for (const maxBytes of [2000, 8192, 1 << 20, 8 << 20]) {
-  // 0.2.2-rc.1 起 apply() 只做 ctx.plugin(Service)；这里直接构造实例，效果相同。
-  if (typeof core.SessionLogDeepSeekService === 'function') {
-    branch = 'service';
-    prepare = null;
-    new core.SessionLogDeepSeekService(ctx, { enabled: { get: () => true }, maxBytes });
-  } else {
-    branch = 'apply';
-    core.apply(ctx, { enabled: { get: () => true }, maxBytes });
-  }
-  if (!prepare) {
+  prepare = null;
+  new core.SessionLogDeepSeekService(ctx, { enabled: { get: () => true }, maxBytes });
+  if (typeof prepare !== 'function') {
     console.error('prepare not captured');
     process.exit(2);
   }
@@ -158,37 +225,66 @@ for (const maxBytes of [2000, 8192, 1 << 20, 8 << 20]) {
     let parsed;
     try {
       parsed = store.readSession(file);
-    } catch {
+    } catch (error) {
+      parseErrors += 1;
+      if (samples.length < 3) samples.push(`parse failed: ${file}: ${error?.message ?? error}`);
       continue;
     }
     const session = fakeSession(parsed.header, parsed.events);
-    const after = store.acceptedThrough(parsed.header, parsed.events);
+    currentSession = session;
+    let after;
+    let pluginAfter;
     let coreOut;
     try {
+      after = store.acceptedThrough(parsed.header, parsed.events);
+      pluginAfter = __internals.acceptedThrough(session);
       coreOut = await prepare({ sessionId: session.id, hostname: 'api.deepseek.com' });
     } catch (error) {
       coreThrew += 1;
-      if (samples.length < 3) samples.push('core threw: ' + error.message);
+      if (samples.length < 3) samples.push('core/watermark threw: ' + error.message);
+      currentSession = null;
       continue;
     }
-    const mine = __internals.segment(session, after, maxBytes);
+    if (pluginAfter !== after) {
+      mismatched += 1;
+      if (samples.length < 3) samples.push(`watermark ${pluginAfter} != ${after} (both acceptedThrough implementations)`);
+      currentSession = null;
+      continue;
+    }
+    let mine;
+    try {
+      mine = __internals.segment(session, after, maxBytes, Infinity, pluginEnvironment);
+    } catch (error) {
+      mismatched += 1;
+      if (samples.length < 3) samples.push('plugin threw: ' + (error?.message ?? error));
+      currentSession = null;
+      continue;
+    }
     compared += 1;
     const a = coreOut ? JSON.stringify(coreOut.value) : null;
     const b = mine.envelope ? JSON.stringify(mine.envelope) : null;
     if (a !== b) {
       mismatched += 1;
       if (samples.length < 3) {
-        samples.push(file + ' @ maxBytes=' + maxBytes + '\n  core=' + String(a).slice(0, 240) + '\n  mine=' + String(b).slice(0, 240));
+        samples.push(`${file} @ maxBytes=${maxBytes}\n  core=${String(a).slice(0, 240)}\n  mine=${String(b).slice(0, 240)}`);
       }
     }
+    currentSession = null;
   }
 }
 
-console.log('core version        ' + (coreVersion ?? '(unknown)'));
-console.log('branch              ' + branch);
-console.log('sessions            ' + files.length);
-console.log('comparisons         ' + compared);
-console.log('core errors         ' + coreThrew);
-console.log('mismatches          ' + mismatched);
+if (compared === 0) {
+  console.error('PARITY-NOT-RUN: 没有任何会话完成比对');
+  process.exit(2);
+}
+
+console.log(`core version        ${coreVersion}`);
+console.log(`branch              service`);
+console.log(`environment source  ${environmentSource}`);
+console.log(`sessions            ${files.length}`);
+console.log(`comparisons         ${compared}`);
+console.log(`core errors         ${coreThrew}`);
+console.log(`parse errors        ${parseErrors}`);
+console.log(`mismatches          ${mismatched}`);
 for (const sample of samples) console.log('---\n' + sample);
-process.exit(mismatched === 0 && coreThrew === 0 ? 0 : 1);
+process.exit(mismatched === 0 && coreThrew === 0 && parseErrors === 0 ? 0 : 1);

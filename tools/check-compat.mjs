@@ -8,7 +8,7 @@
  *    这里用真 semver（不是自己写一个近似实现——那正是这个 bug 的来源）对着装机版本算一次。
  *
  * 2. 客户端契约串是否还在，以及它们各自落在**哪个包**（F15）
- *    `settings.general.item` / `configForms` 不在 `dsh-web-frontend` 的 shell bundle 里，
+ *    `settings.general.group.data.item` / `configForms` 不在 `dsh-web-frontend` 的 shell bundle 里，
  *    而在运行时分发的客户端插件包里。只扫 shell 会得到假阴性。所以这里打印归属包。
  *
  * 用法：node tools/check-compat.mjs
@@ -30,10 +30,8 @@ const ROOT = path.join(HERE, '..');
 
 /** 契约串：本插件依赖的宿主/客户端接口。加一项，表里的数字跟着变。 */
 const CONTRACTS = [
-  { needles: ['settings.general.item', 'settings.general.group.data.item'], why: '设置页插槽（0.2.x general.item 或 0.3.x data.item）' },
+  { needle: 'settings.general.group.data.item', why: '设置页插槽（0.3.0 数据管理组）' },
   { needle: 'configForms', why: '设置行的读写服务' },
-  { needle: 'RiskConfirmation', why: '风险确认弹窗（官方原语）' },
-  { needle: 'dsh-client-ui-primitives', why: '上面那个原语的静态模块名' },
   { needle: '__ModuleLoader__', why: '客户端插件加载入口' },
   { needle: 'dsh_session_log', why: '线格式的顶层字段名' },
   { needle: 'deepseekLlmApiExtensions', why: '内置上传器挂载的扩展点' },
@@ -154,21 +152,18 @@ if (semver === null) {
 let bad = 0;
 let checks_declared = false;
 
-/* ── 1a. 范围边界自检：别让兼容探测器把没验过的版本算进来，也别漏掉已验的 ──
- * 上界必须写成 <0.4.0-0。只写 <0.4.0 时，核心的 includePrerelease:true 会把 0.4.0-rc.1
- * 也算成匹配（假阳性）；少写一个 0.3.x 段则已验版本会静默消失（假阴性）。
- * 以后真的支持 0.4.x 时，改 engines.dsh 的同时改这张表，让边界变化被显式审查。 */
+/* ── 1a. 范围边界自检：本插件只支持精确版本 0.3.0-rc.4，其它版本必须全部不匹配。
+ * 以后要放宽范围时，改 engines.dsh 的同时改这张表，让兼容边界变化被显式审查。 */
 const BOUNDARIES = [
-  ['0.2.1-rc.2', false],
-  ['0.2.1-rc.3', true],
-  ['0.2.2-rc.1', true],
-  ['0.2.2', true],
+  ['0.2.1-rc.3', false],
+  ['0.2.2-rc.5', false],
+  ['0.2.2', false],
   ['0.3.0-rc.1', false],
-  ['0.3.0-rc.2', true],
-  ['0.3.0-rc.3', true],
+  ['0.3.0-rc.2', false],
+  ['0.3.0-rc.3', false],
   ['0.3.0-rc.4', true],
-  ['0.3.0', true],
-  ['0.3.1-rc.1', true],
+  ['0.3.0', false],
+  ['0.3.1-rc.1', false],
   ['0.4.0-rc.1', false],
   ['0.4.0', false],
 ];
@@ -185,7 +180,17 @@ if (boundariesOk !== boundaries.length) {
     console.error(`      ${item.version} 应为${item.expected ? '匹配' : '不匹配'}，实际${item.actual ? '匹配' : '不匹配'}`);
   }
 } else {
-  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（0.3.0-rc.4 匹配；0.4.0-rc.1 / 0.4.0 不匹配）`);
+  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（仅 0.3.0-rc.4 匹配；其它版本都不匹配）`);
+}
+
+/* 语义上“只匹配 rc.4”的区间（如 >=rc.4 <rc.5）与字面精确版本无法靠边界样例区分；
+ * 这里再断言声明本身就是精确字符串。 */
+const literalOk = range.trim() === '0.3.0-rc.4';
+if (!literalOk) {
+  bad += 1;
+  console.error(`FAIL  engines.dsh 不是字面精确版本 0.3.0-rc.4：${JSON.stringify(range)}`);
+} else {
+  console.log('精确版本          engines.dsh 字面为 0.3.0-rc.4');
 }
 
 /* ── 1. engines.dsh 对装机核心（核心用 includePrerelease: true） ── */
@@ -194,7 +199,7 @@ if (!matches) {
   bad += 1;
   console.error(`FAIL  engines.dsh 不匹配核心 ${coreVersion}`);
   console.error(`      当前范围: ${range}`);
-  console.error('      范围必须覆盖该核心版本；核心按 includePrerelease:true 计算。');
+  console.error('      本插件只支持 DSH 0.3.0-rc.4；桌面安装若不是该版本，用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.4 核心。');
 }
 
 /* ── 1b. 记录在案的核心版本必须包含当前核心（Release 标题用 verifiedCoreVersion） ── */
@@ -249,5 +254,5 @@ if (missing.length > 0) {
 console.log(`engines           ${coreVersion} ${matches ? '匹配' : '不匹配'} ${range}`);
 const declaredLabel = [declared, ...declaredList.filter((v) => v !== declared)].filter(Boolean).join(' / ') || '(缺失)';
 console.log(`core version      已验证 ${declaredLabel} · 当前核心 ${coreVersion} ${checks_declared ? '在列' : '不在列'}`);
-console.log(`compat            ${contractsOk + (matches ? 1 : 0) + (checks_declared ? 1 : 0) + boundariesOk}/${CONTRACTS.length + 2 + boundaries.length} passed`);
+console.log(`compat            ${contractsOk + (matches ? 1 : 0) + (checks_declared ? 1 : 0) + boundariesOk + (literalOk ? 1 : 0)}/${CONTRACTS.length + 2 + boundaries.length + 1} passed`);
 process.exit(bad === 0 ? 0 : 1);

@@ -81,10 +81,19 @@ export function acceptedThrough(header, events) {
     if (event.type !== ACCEPTANCE_EVENT) continue;
     const data = event.data ?? {};
     const format = data.sessionFormatVersion ?? 0;
+    if (!Number.isSafeInteger(format) || format < 0 || Object.is(format, -0)) {
+      throw new Error(`reference: malformed acceptance format version at seq ${event.seq}`);
+    }
     if (format !== header.version) continue;
-    if (typeof data.sessionId !== 'string' || data.sessionId !== header.id) continue;
-    if (typeof data.throughSeq !== 'number') continue;
-    if (data.throughSeq > through) through = data.throughSeq;
+    const throughSeq = data.throughSeq;
+    if (!Number.isSafeInteger(throughSeq) || throughSeq < 0 || Object.is(throughSeq, -0)) {
+      throw new Error(`reference: malformed acceptance watermark at seq ${event.seq}`);
+    }
+    if (typeof data.sessionId !== 'string' || data.sessionId.length === 0 || throughSeq >= Number(event.seq)) {
+      throw new Error(`reference: malformed acceptance watermark at seq ${event.seq}`);
+    }
+    if (data.sessionId !== String(header.id)) continue;
+    if (throughSeq > through) through = throughSeq;
   }
   return through;
 }

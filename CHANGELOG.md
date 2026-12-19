@@ -6,7 +6,7 @@
 下方早期条目中的旧名与本地路径属于当时的记录，未回改。
 **规格来源**：`D:\dsh\3\SPEC-跨渠道会话日志上传.md`
 **首次实现**：2026-11-04
-**当前版本**：1.5.0
+**当前版本**：2.0.0
 
 ---
 
@@ -55,6 +55,7 @@
 | 1.3.0 | 12-15 | 适配 DSH 0.3.0-rc.2：`engines.dsh` 移到顶层、准入改用 `admit()`、设置行迁到「数据管理」分组（旧插槽回退）、补 `environment` 块 |
 | 1.4.0 | 12-16 | 适配 DSH 0.3.0-rc.3（依赖面零变化）；兼容范围加边界断言，防 0.4.0 预发布被误报为兼容 |
 | 1.5.0 | 12-17 | 适配 DSH 0.3.0-rc.4（依赖面零变化）；rc.4 纳入已验证核心与范围边界断言 |
+| 2.0.0 | 12-19 | 审计修复（水位自喂、手动结果、关闭即停、写入布尔、environment 等）；仅支持 DSH 0.3.0-rc.4，移除旧核心/旧插槽/旧兼容路径 |
 
 ---
 
@@ -915,6 +916,66 @@ client **56/56**（确认只写一个键、再开一次还会问、关不弹、�
 
 ---
 
+## 2.0.0 — 审计修复与仅支持 DSH 0.3.0-rc.4
+
+本版按两篇审计报告的复核结论修复问题，并把兼容范围收敛到唯一验证过的核心
+`DSH 0.3.0-rc.4`（顶层 `engines.dsh: "0.3.0-rc.4"`）。0.2.x、0.3.0-rc.1–rc.3、0.3.0 与 0.4.0 预发布都不再支持；
+旧插槽 `settings.general.item`、`connection.requestRejection` 回退，以及按核心版本决定是否带
+`environment` 的分支全部移除。
+
+### 修复
+
+- **水位事件自喂**：候选与上传判定改用「当前可上传窗口内是否存在非 `delivery-accepted` 内容」；
+  窗口内只有 acceptance 且后面没有官方边界时判 `up-to-date`（后接官方 `request/header` 时归 `official-owned`），不再单独发请求。
+  有真实内容时仍保持连续窗口，把夹带的旧 acceptance 一起发送；
+  若 acceptance 放得下但真实内容超限，则报 `blocked` 而不是先发一条 acceptance-only 请求。
+  `remaining` 只统计到第一条官方 `request/header` 之前，且上传在途/排队期间新到的 deferred 事件会在结束后补排。
+- **手动上传结果不再吞状态**：新增 `partial` / `budget` / `skipped` 结果码和 `budgetBlocked` / `corrupt` /
+  `skipped` / `noKey` 计数；`uploaded` / `partial` / `failed` 始终带 `failures` / `blocked` / `remaining` 等字段，
+  客户端显示完整摘要（包括因关闭而停止、失败同时混有阻塞/配额/待传的情形），不再把 `no-key` / `gone` 等情况漏计成成功。
+  手动结果改为使用本次上传的本地指标，不再用全局 `stats` 前后差推断；`uploaded` / `up-to-date` 只在所有候选都正常处理完时出现。
+- **全局串行与忙碌语义**：删除无实际作用的 `concurrency` 配置；自动任务与手动任务共用一条全局串行链，
+  手动点击在已有手动任务时返回 `busy`，等待自动任务时排队而不重叠；手动端点只在 `mode === 'manual'` 时接受新任务，
+  其它档位返回 `mode-off`。
+- **关闭/切档即停**：每个分段、每次重试前重读配置；关闭或自动档切到 `manual` 后不再发新请求/续段/重试/重排。
+  在途请求若在关闭后返回 200，仍记录该段的 acceptance（避免重新启用后重复上传），随后停止；
+  未完成下一轮时不再自动续传。卸载时结算退避 `sleep`，不再留下永不 resolve 的 Promise，也不会多发请求。
+- **配置写入布尔值**：客户端的启用、关闭、切档都检查 `ConfigForm.set()` 的返回值；`false` 或抛错时分别显示
+  `noticeConfirmFailed` / `noticeDisableFailed` / 新增 `noticeModeFailed`，不再静默把拒绝当成功。
+- **客户端上传超时**：移除手动上传的固定 120 秒 `AbortController` 超时；上传一直等服务端结果，
+  网络异常显示新增 `noticeInterrupted`（提示后台可能继续），不再误报“上传失败”。
+- **畸形水位校验**：`acceptedThrough` 对齐核心：格式版本与 `throughSeq` 必须是非负安全整数且非 `-0`，
+  `throughSeq < event.seq`，`sessionId` 为非空字符串；非法时抛错并只跳过该会话（计 `corrupt`），不阻断其它会话。
+  参考实现 `tools/reference/store.mjs` 同步同一规则。
+- **environment 补齐**：0.3.0 的请求始终带 `environment`。`appVersion` 从 `profileContext.installAnchor` 指向的
+  `dsh-llm` / 核心 `package.json` 解析（`import.meta.resolve` 与 argv 仅作后备），取不到时 fail-closed 不发请求；
+  OS 事实包含基础 `osName/osVersion/appArch`，Windows/macOS 按核心口径尽力补齐
+  `osVersionFull/osBuild/osArch`，并合并 `otel.snapshotExecutionEnvironment(session)` 的
+  `shellImpl/shellVersion/sandboxMode/sandboxRunner/sandboxEnforcement`。`segment()` 改为显式接收 environment。
+- **路由生命周期**：两条路由改由 `ctx.inject(['webServer', 'connection'], ...)` 在服务就绪后注册、随服务卸载注销；
+  只用 `connection.admit(req)`，其抛错或返回意外形状时失败关闭 500；`OPTIONS` 返回无 body 的 204。
+- **其余边界**：seeded 会话的 `inheritedEventCount` 非法时跳过并告警，不再回退到 `accepted` 重传继承段；
+  `num()` 拒绝 `null` / 空串 / 非法值；客户端风险确认统一为自绘行内面板（不再动态 `require` 宿主客户端包），
+  移除 legacy 插槽；通知计时改为依赖 notice 对象，样式作为组件树元素渲染，下拉补齐
+  `aria-controls` / `aria-activedescendant`，deferred 文案按 `idleDelayMs` 动态生成。
+- **测试工具**：`check-core-parity` 只走 0.3.0-rc.4 的 `Service` 分支、校验 `KNOWN_EVENT_TYPES` 65/65 相等、
+  流式释放会话内存、新增 `--limit`，空语料 exit 2；在 `DSH_CORE_DIR` 模式下核心 environment 由真实
+  `collectEnvironment` + `wireEnvironment` 生成，插件侧由真实 `resolveAppVersion` / `collectHostFacts` /
+  `buildEnvironment` 生成并参与逐字节比较；`check-envelope` 同样支持 `--limit`；
+  `check-compat` 的契约串、范围边界与字面精确版本断言更新为 rc.4；runtime/client 补齐上述回归用例
+  （含 `no-key`/`gone` 聚合、macOS 版本后缀、inject 子作用域注销、失败/切档布尔与抛错、真实 `hooks.config` 绑定）。
+
+### 验证
+
+- `check-core-parity`（`DSH_CORE_DIR` 指向 0.3.0-rc.4 隔离核心）：本机会话全量 × 4 档，0 错误 0 差异；
+  environment 使用核心真实 `collectEnvironment` 与插件真实 `collectHostFacts` 对账；已知事件 65/65。
+- `check-runtime` **91/91**、`check-client` **72/72**、`check-compat` **20/20**、`check-package` **12/12**、
+  `check-envelope` 本机会话全量 0 差异。
+- `check-version` **5/5**（本地未提交前 HEAD 仍指向 v1.5.0 时仅 HEAD 标签项按预期失败，提交/打标签后通过）。
+- 当前桌面安装的核心仍是 0.2.2-rc.5；本版按用户要求不再兼容它，需把桌面核心升级到 0.3.0-rc.4 后才能加载。
+
+---
+
 ## 1.5.0 — 适配 DSH 0.3.0-rc.4
 
 在隔离环境 `D:/dsh/3/temp/dsh-rc4`（独立 DSH_HOME `D:/dsh/3/temp/dsh-home-rc4probe`，
@@ -1369,16 +1430,16 @@ parity 220/220、envelope 55 会话 0 差异、`check-docs` 通过。
 
 | 脚本 | 作用 | 现在的状态 |
 |---|---|---|
-| `tools/check-core-parity.mjs` | 从 `app.asar` 取出核心包原样跑，与本插件逐字节对账 | 本机会话数 × 4 档，**`mismatches` 必须为 0**（不写死会话数） |
-| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、并发、重试、卸载、状态端点、准入围栏） | **74/74** |
-| `tools/check-client.mjs` | 假 `__ModuleLoader__` 里跑设置页控件：结果提示、每次开启的确认、写失败、无 key 提醒 | **68/68** |
+| `tools/check-core-parity.mjs` | 从 0.3.0-rc.4 隔离核心（`DSH_CORE_DIR`）或 `app.asar` 取出核心包原样跑，与本插件逐字节对账；environment 用核心真实 `collectEnvironment` 与插件真实 `collectHostFacts`（DSH_CORE_DIR 模式），校验已知事件表 65/65 | 本机会话数 × 4 档，**`mismatches` 必须为 0**（不写死会话数）；空语料或核心不是 rc.4 时 exit 2 |
+| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、串行、重试、卸载、状态端点、准入围栏、environment、畸形水位、聚合跳过项） | **91/91** |
+| `tools/check-client.mjs` | 假 `__ModuleLoader__` 里跑设置页控件：结果提示、每次开启的确认、写失败/返回 false/抛错、无 key 提醒、无宿主包 require、hooks.config 绑定、通知 effect 计时/清理 | **72/72** |
 | `tools/check-package.mjs` | 跑 `npm pack --dry-run`，核 `files` 有没有漏掉对外产物（位图）、有没有混入内部文件 | **12/12** |
-| `tools/check-compat.mjs` | 拿装机核心核顶层 `engines.dsh`、范围边界、已验证核心清单、客户端契约串（并报归属包） | **22/22** |
-| `tools/check-envelope.mjs` | 分段/水位的回归护栏（与 `tools/reference/` 比对，读真实日志） | 0 差异；0 会话时 exit 2 |
+| `tools/check-compat.mjs` | 拿 rc.4 核心核顶层 `engines.dsh` 的字面精确版本、范围边界、已验证核心清单、客户端契约串（并报归属包） | **20/20** |
+| `tools/check-envelope.mjs` | 分段/水位的回归护栏（与 `tools/reference/` 比对，读真实日志；支持 `--limit`） | 0 差异；0 会话时 exit 2 |
 | `tools/check-version.mjs` | `package.json`、CHANGELOG 抬头与总表、git 标签三处是否同一版本 | **5/5** |
 | `tools/check-docs.mjs` | 跑上面七个套件，与上面这张表比对数字 | 文档数字与实测一致 |
 
-> `node tools/check-docs.mjs` 会跑一遍套件（含版本守卫）并与本表比对。它盯的是**能被我改错的部分**：
+> `DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-docs.mjs` 会跑一遍套件（含版本守卫）并与本表比对。它盯的是**能被我改错的部分**：
 > runtime / client 的断言条数、parity 与 envelope 的内部一致性（会话数 × 档数 = 比对组数）以及
 > 必须是 0 的差异数。**会话数本身不做硬比对**——它随本机日志增长，今天 55、明天可能 58，
 > 那是环境在变，不是文档写错。
@@ -1387,13 +1448,13 @@ parity 220/220、envelope 55 会话 0 差异、`check-docs` 通过。
 
 ```bash
 node tools/check-package.mjs       # 打包完整性：files 是否带上了 assets/、有没有混入内部文件
-node tools/check-compat.mjs        # 需要 app.asar 与 semver；位置不同用 DSH_ASAR / DSH_SEMVER 指定
-node tools/check-core-parity.mjs   # 需要 app.asar；位置不同用 DSH_ASAR 指定
+DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-compat.mjs
+DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-core-parity.mjs
 node tools/check-runtime.mjs
 node tools/check-client.mjs
 node tools/check-envelope.mjs
 node tools/check-version.mjs       # 版本号 / CHANGELOG / git 标签是否一致
-node tools/check-docs.mjs          # 上面这张表与本文件数字的守卫
+DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-docs.mjs  # 上面这张表与本文件数字的守卫
 ```
 
 ---
