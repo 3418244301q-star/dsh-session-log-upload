@@ -1,5 +1,5 @@
 /**
- * 与核心包的线格式逐字节对账（仅 DSH 0.3.0-rc.4）。
+ * 与核心包的线格式逐字节对账（DSH 0.3.0-rc.4 与 0.4.0-alpha.1）。
  *
  * 做法：读 DSH_CORE_DIR（或 app.asar）里的 @deepseek-ai/dsh-session-log-deepseek/lib/index.js，
  * 仅把 @deepseek-ai import 换成等价 stub；核心侧 collectEnvironment 使用真实
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openAsar } from './asar.mjs';
 
-const SUPPORTED_CORE = '0.3.0-rc.4';
+const SUPPORTED_CORES = ['0.3.0-rc.4', '0.4.0-alpha.1'];
 const PLUGIN = new URL('../index.js', import.meta.url).href;
 const STORE = new URL('./reference/store.mjs', import.meta.url).href;
 
@@ -58,9 +58,9 @@ try {
   process.exit(2);
 }
 
-if (coreVersion !== SUPPORTED_CORE) {
-  console.error(`本插件只支持 DSH ${SUPPORTED_CORE}，当前核心是 ${coreVersion}`);
-  console.error('请用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.4 核心安装根目录（其下有 node_modules/@deepseek-ai/dsh）。');
+if (!SUPPORTED_CORES.includes(coreVersion)) {
+  console.error(`本插件只支持 DSH ${SUPPORTED_CORES.join(' / ')}，当前核心是 ${coreVersion}`);
+  console.error('请用 DSH_CORE_DIR 指向隔离的已验证核心安装根目录（其下有 node_modules/@deepseek-ai/dsh）。');
   process.exit(2);
 }
 
@@ -148,7 +148,7 @@ try {
   try { fs.rmSync(extracted, { force: true }); } catch { /* ignore */ }
 }
 if (typeof core.SessionLogDeepSeekService !== 'function') {
-  console.error('core bundle has no SessionLogDeepSeekService; this plugin only targets DSH 0.3.0-rc.4');
+  console.error(`core bundle has no SessionLogDeepSeekService; this plugin only targets DSH ${SUPPORTED_CORES.join(' / ')}`);
   process.exit(2);
 }
 
@@ -202,9 +202,13 @@ const pluginKnown = __internals.knownEventTypes;
 const coreKnown = new Set(knownList);
 const missingInPlugin = [...coreKnown].filter((name) => !pluginKnown.has(name));
 const extraInPlugin = [...pluginKnown].filter((name) => !coreKnown.has(name));
-console.log(`known events        plugin=${pluginKnown.size} core=${coreKnown.size} missing=${missingInPlugin.length} extra=${extraInPlugin.length}`);
-if (missingInPlugin.length > 0 || extraInPlugin.length > 0) {
-  console.error('known event type table is out of sync: ' + JSON.stringify({ missing: missingInPlugin, extra: extraInPlugin }));
+// 插件本地表取所有受支持核心的并集：0.4.0-alpha.1 新增的 environment/change 在 0.3.0-rc.4 上是预期多出的。
+const ALLOWED_EXTRA_BY_CORE = { '0.3.0-rc.4': ['environment/change'] };
+const allowedExtra = new Set(ALLOWED_EXTRA_BY_CORE[coreVersion] ?? []);
+const unexpectedExtra = extraInPlugin.filter((name) => !allowedExtra.has(name));
+console.log(`known events        plugin=${pluginKnown.size} core=${coreKnown.size} missing=${missingInPlugin.length} extra=${extraInPlugin.length} (allowed=${[...allowedExtra].join(',') || '无'})`);
+if (missingInPlugin.length > 0 || unexpectedExtra.length > 0) {
+  console.error('known event type table is out of sync: ' + JSON.stringify({ missing: missingInPlugin, extra: unexpectedExtra, allowedExtra: [...allowedExtra] }));
   process.exit(1);
 }
 

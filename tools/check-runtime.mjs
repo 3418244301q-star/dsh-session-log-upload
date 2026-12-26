@@ -1,5 +1,5 @@
 /**
- * 插件运行时验证（仅 DSH 0.3.0-rc.4）：
+ * 插件运行时验证（支持 DSH 0.3.0-rc.4 与 0.4.0-alpha.1）：
  * mock fetch + mock ctx，覆盖上传/水位/结果码/串行队列/关闭与卸载/
  * environment/路由准入/配置回落与回归用例。
  *
@@ -24,7 +24,7 @@ const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-session-log-uploa
 const fixtureDshDir = path.join(fixtureRoot, 'node_modules', '@deepseek-ai', 'dsh');
 fs.mkdirSync(fixtureDshDir, { recursive: true });
 const fixtureAnchor = path.join(fixtureDshDir, 'package.json');
-fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }));
+fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0-alpha.1' }));
 process.on('exit', () => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
 
 function makeSessionFromEvents({ id, events, isSeeded = false, inheritedEventCount }) {
@@ -250,18 +250,18 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   const version = __internals.resolveAppVersion({
     get: (name) => (name === 'profileContext' ? { installAnchor: fixtureAnchor } : undefined),
   });
-  check('appVersion resolves from profileContext.installAnchor', version === '0.3.0-rc.4', String(version));
+  check('appVersion resolves from profileContext.installAnchor', version === '0.4.0-alpha.1', String(version));
 
   const linuxEnv = __internals.buildEnvironment({
-    appVersion: '0.3.0-rc.4',
+    appVersion: '0.4.0-alpha.1',
     hostFacts: { osName: 'linux', osVersion: 'linux 6.1', appArch: 'x64' },
   });
   check('environment always carries the required core fields',
     JSON.stringify(Object.keys(linuxEnv)) === JSON.stringify(['appVersion', 'osName', 'osVersion', 'appArch'])
-      && linuxEnv.appVersion === '0.3.0-rc.4' && linuxEnv.osName === 'linux',
+      && linuxEnv.appVersion === '0.4.0-alpha.1' && linuxEnv.osName === 'linux',
     JSON.stringify(linuxEnv));
   const winEnv = __internals.buildEnvironment({
-    appVersion: '0.3.0-rc.4',
+    appVersion: '0.4.0-alpha.1',
     hostFacts: {
       osName: 'windows', osVersion: '10.0.22631.2861', osVersionFull: '10.0.22631.2861',
       osBuild: '22631', osArch: 'x64', appArch: 'x64',
@@ -315,7 +315,7 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   check('payload is dsh_session_log v1', log?.version === 1 && log?.sessionFormatVersion === 4, `version=${log?.version}`);
   const env = log?.environment;
   check('real payload carries complete environment + otel execution facts',
-    env?.appVersion === '0.3.0-rc.4'
+    env?.appVersion === '0.4.0-alpha.1'
       && env?.osName === (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform)
       && typeof env?.osVersion === 'string'
       && env?.appArch === process.arch
@@ -794,7 +794,7 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   dispose();
 }
 
-/* 14) 路由与准入围栏（0.3.0-rc.4 只有 connection.admit） */
+/* 14) 路由与准入围栏（0.3.0-rc.4 / 0.4.0-alpha.1 的准入围栏是 connection.admit） */
 {
   // admit 拒绝
   {
