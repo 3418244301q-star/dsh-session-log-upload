@@ -35,7 +35,7 @@ if (limit !== null) files = files.slice(0, limit);
 
 /* 分段对账只关心线格式；environment 用固定夹具同时喂给参考实现与插件。 */
 const ENVIRONMENT = {
-  appVersion: '0.3.0-rc.4',
+  appVersion: '0.4.0-alpha.1',
   osName: 'linux',
   osVersion: 'linux test',
   appArch: 'x64',

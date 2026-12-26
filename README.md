@@ -97,29 +97,30 @@
 
 ```bash
 node tools/check-package.mjs      # 打包完整性：files 有没有漏掉对外产物（如 assets/ 下的位图）
-DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-compat.mjs
-DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-core-parity.mjs
+DSH_CORE_DIR=<0.4.0-alpha.1-core-install-root> node tools/check-compat.mjs
+DSH_CORE_DIR=<0.4.0-alpha.1-core-install-root> node tools/check-core-parity.mjs
 node tools/check-envelope.mjs     # 分段/水位的回归护栏（与 tools/reference 比对，读真实日志）
 node tools/check-runtime.mjs      # Host 行为：mock fetch + mock ctx
 node tools/check-client.mjs       # 设置页控件：假 __ModuleLoader__
 node tools/check-version.mjs      # package.json / CHANGELOG / git 标签三处版本一致
-DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-docs.mjs  # 上面这些套件全跑一遍，并与 CHANGELOG 的「验证工具一览」表比对
+DSH_CORE_DIR=<0.4.0-alpha.1-core-install-root> node tools/check-docs.mjs  # 上面这些套件全跑一遍，并与 CHANGELOG 的「验证工具一览」表比对
 ```
 
-- 本插件只支持 DSH `0.3.0-rc.4`。`check-compat`、`check-core-parity` 与 `check-docs`（子进程继承环境变量）都需要该核心：
+- 本插件支持 DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1`（`engines.dsh` 为 `0.3.0-rc.4 || ^0.4.0-alpha.1`）。`check-compat`、`check-core-parity` 与 `check-docs`（子进程继承环境变量）都需要一个已验证核心：
   通过 `DSH_CORE_DIR` 指向隔离安装根目录（其下有 `node_modules/@deepseek-ai/dsh`），
-  或（仅当装机核心正是 rc.4 时）从 `app.asar` 读取；否则脚本直接报错退出，不会拿旧核心对账。
+  或（仅当装机核心是已验证版本时）从 `app.asar` 读取；否则脚本直接报错退出，不会拿旧核心对账。
 - `tools/check-core-parity.mjs` 是**唯一能证明与核心线格式等价**的检查：它把
   `@deepseek-ai/dsh-session-log-deepseek` 从核心安装里原样取出（只替换 import），
   跑出核心自己的 `prepare()`，再与本插件的 `segment()` 比对同一批会话、
   同一水位、同一 `maxBytes`、同一显式 `environment` 的 JSON 输出。`mismatches` 必须是 0，
   `comparisons` 应等于会话数 × 4；本地核对可用 `--limit N` 限制会话数（默认全量）。
-  它还会断言插件的 `KNOWN_EVENT_TYPES` 与核心的已知事件类型集合相等。
+  它还会断言插件的 `KNOWN_EVENT_TYPES` 包含核心的已知事件类型集合（0.4.0-alpha.1 为 66 条；0.3.0-rc.4 为 65 条，插件本地表取并集）。
 - `tools/check-compat.mjs` 盯的是三类**不会报错的失效**：
   1. 核心实际读取的**顶层** `engines.dsh` 不匹配当前核心（按核心同样用
      `includePrerelease: true` 计算；`dsh.engines.dsh` 不会被读取）；
-  2. 范围边界被写松或写窄：反例覆盖 `0.2.x`、`0.3.0-rc.1`/`rc.2`/`rc.3`、`0.3.0`、`0.4.0-*` 等版本
-     必须都不匹配，只有 `0.3.0-rc.4` 匹配；
+  2. 范围边界被写松或写窄：边界覆盖 `0.2.x`、`0.3.0-rc.1`/`rc.2`/`rc.3`、`0.3.0`、`0.3.1-*`、
+     `0.4.0-alpha.1`、`0.4.0-rc.1`、`0.4.0`、`0.4.1`、`0.5.0-rc.1`、`0.5.0` 等版本，
+     只有 `0.3.0-rc.4` 与 `0.4.0` 线匹配；
   3. 客户端契约串消失（`settings.general.group.data.item`、`configForms` 等）。它用真的 semver 计算，
      找不到 semver 时 **exit 2 而不是跳过**——自己写个近似实现正是这个 bug 的来源。`DSH_SEMVER` 可指定 semver 包目录。
 - **核对客户端契约时别只扫 shell bundle**：`settings.general.group.data.item`、`configForms` 在
@@ -138,7 +139,7 @@ DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-docs.mjs  # 上面�
 
 | 依赖 | 声明 | 说明 |
 |---|---|---|
-| DSH 本体 | 顶层 `engines.dsh: "0.3.0-rc.4"` | 只支持并验证 DSH `0.3.0-rc.4`（逐字节对账 mismatches 为 0）；其它 0.2.x / 0.3.0-rc.1–rc.3 / 0.3.0 / 0.4.0-* 都不加载 |
+| DSH 本体 | 顶层 `engines.dsh: "0.3.0-rc.4 || ^0.4.0-alpha.1"` | 支持并验证 DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1`（逐字节对账 mismatches 为 0）；其它 0.2.x / 0.3.0-rc.1–rc.3 / 0.3.0 / 0.3.1-* / `0.4.0-alpha.1` 之前的预发布 / 0.5.0+ 都不加载 |
 | `@deepseek-ai/schemastery` | `peerDependencies: ^3.18.4`（仓库里另列 `devDependencies`） | 官方包按惯例声明为 peer（避免消费者装出第二份）；用到 `.volatile()`，该 API 3.18.2 才有，旧版会报 `...volatile is not a function`。**代价**：`index.js` 顶部是静态 `import`，peer 不满足时插件不是降级，而是**整个不加载**（见下节） |
 | 客户端注入 | `dsh-client-locale`、`dsh-client-ui-settings` | 宿主缺少时设置行不出现，**且不报错** |
 
@@ -148,17 +149,18 @@ DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-docs.mjs  # 上面�
 `engines.dsh`，并统一用 `semver.satisfies(version, range, { includePrerelease: true })`。
 `dsh.engines.dsh` 不会被任何核心/市场代码读取（0.2.2 之前的旧式写法，已迁走）。
 
-当前范围是精确版本，不再按版本线分段：
+当前范围是 `0.3.0-rc.4` 与 `0.4.0` 线两段：
 
 | 宿主版本 | 匹配 | 原因 |
 |---|---|---|
-| `0.3.0-rc.4` | ✅ | 当前唯一支持并验证的核心版本 |
+| `0.3.0-rc.4` | ✅ | 保留的已验证核心版本 |
+| `0.4.0-alpha.1` 起的 0.4 线（含 `0.4.0-rc.*`、`0.4.0`、`0.4.1`…） | ✅ | 新增支持并验证的核心版本线 |
 | `0.2.x` / `0.3.0-rc.1`–`rc.3` / `0.3.0` / `0.3.1-*` | ❌ | 旧版本兼容代码已移除；避免把未验证版本误报为兼容 |
-| `0.4.0-*` / `1.0.0-*` | ❌ | 精确范围不会匹配未知未来版本 |
+| `0.5.0-*` / `1.0.0-*` | ❌ | 超出声明的 0.4 线，不会匹配未知未来版本 |
 
 **维护动作**：DSH 核心升级到新版本时，先更新 `package.json` **顶层** `engines.dsh` 与
 `dsh.verifiedCoreVersion` / `dsh.verifiedCoreVersions`，再针对新核心重跑全部套件和隔离验证；
-旧版本兼容不再保留。
+当前保留 `0.3.0-rc.4` 与 `0.4.0-alpha.1` 两个已验证核心，更旧的兼容不再保留。
 
 ## 与同类插件的差异（有意为之）
 
@@ -195,7 +197,7 @@ DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-docs.mjs  # 上面�
 | 用户关掉了内置上传开关 | 官方窗口的日志不会上传——本插件不接管那一段 | 打开内置开关 |
 | 取不到 `appVersion`（`profileContext.installAnchor` 不可读且无其它稳定来源） | 本次上传 fail-closed：不发请求，结果计入失败 | 让宿主按标准 profile 启动，或检查核心安装位置 |
 | seeded 会话缺少合法的 `inheritedEventCount` | 跳过并告警，不会回退为从头上传整段继承历史 | 检查该 seeded 会话日志 |
-| 宿主提供的 `@deepseek-ai/schemastery` 不满足 `^3.18.4`，或被 `--legacy-peer-deps` 跳过 | 插件**整个不加载**（不是降级）：`index.js` 顶部是静态 `import`，失败点在模块解析，不在读配置 | 让宿主与插件同版本线；`engines.dsh` 已锁定已验证核心。升级核心后按上面的 `DSH_CORE_DIR` 命令复跑 `check-docs` |
+| 宿主提供的 `@deepseek-ai/schemastery` 不满足 `^3.18.4`，或被 `--legacy-peer-deps` 跳过 | 插件**整个不加载**（不是降级）：`index.js` 顶部是静态 `import`，失败点在模块解析，不在读配置 | 让宿主与插件同版本线；`engines.dsh` 已限定到已验证核心（`0.3.0-rc.4` / `0.4.0-alpha.1`）。升级核心后按上面的 `DSH_CORE_DIR` 命令复跑 `check-docs` |
 
 另外，本插件和内置插件一样**无法证明服务端真的入库**：2xx 是唯一的信号。
 
@@ -218,7 +220,7 @@ DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-docs.mjs  # 上面�
   仍未防守的：同机进程直接伪造头——这里防的是网页，不是本机进程。
 - 设置行只注册到「数据管理」分组的 `settings.general.group.data.item`
   （order 91，紧跟官方会话日志行 order 90）；旧 `settings.general.item` 兼容入口已移除。
-- 只支持 DSH `0.3.0-rc.4`；旧版本会因 `engines.dsh` 精确范围被市场/宿主判为不兼容。
+- 支持 DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1`（`0.4.0-alpha.1` 起的 0.4 线）；其它版本会因 `engines.dsh` 范围被市场/宿主判为不兼容。
 
 ## 安装
 
@@ -252,7 +254,7 @@ bundle 清单在 `cordis.patch.yml`，默认 `enabled: false`。
 每次发布做四件事：
 
 1. `package.json` 与 `CHANGELOG.md` 同步到同一版本（抬头「当前版本」、版本总表、本版本段落）；
-2. 跑 `DSH_CORE_DIR=<0.3.0-rc.4-core-install-root> node tools/check-docs.mjs`（含 `check-version.mjs`，会拦住三处不一致）；
+2. 跑 `DSH_CORE_DIR=<0.4.0-alpha.1-core-install-root> node tools/check-docs.mjs`（含 `check-version.mjs`，会拦住三处不一致）；
 3. 提交后打 annotated tag 并推送：
 
    ```bash
@@ -268,7 +270,7 @@ bundle 清单在 `cordis.patch.yml`，默认 `enabled: false`。
 4. 在 GitHub 上为该 tag 建 Release，标题写明**本插件版本与验证过的 DSH 核心版本**：
 
    ```
-   dsh-session-log-upload 2.0.0 · DSH 0.3.0-rc.4
+   dsh-session-log-upload 2.1.0 · DSH 0.4.0-alpha.1
    ```
 
    正文直接取 CHANGELOG 对应段落。写清核心版本是有意为之——这个插件依赖若干未公开的内部契约，

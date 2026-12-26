@@ -7,7 +7,7 @@
  * 把同一个顶层字段送到 api.deepseek.com，并且**用内置插件同一套水位事件**
  * （session-log-deepseek/delivery-accepted）落盘，两条路径不会互相重复。
  *
- * 只支持 DSH 0.3.0-rc.4（见 package.json 顶层 engines.dsh）。
+ * 支持 DSH 0.3.0-rc.4 与 0.4.0-alpha.1（见 package.json 顶层 engines.dsh）。
  */
 
 import fs from 'node:fs';
@@ -54,7 +54,7 @@ const OFFICIAL_PROVIDER = 'deepseek-official';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 
 /**
- * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.3.0-rc.4，65 条）。
+ * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.4.0-alpha.1，66 条；0.3.0-rc.4 为 65 条）。
  * 只有**未知类型** + ignorable 才透传 surfaceOp/sourceEventSeqs，已知类型一律不带。
  * 核心增删事件类型时同步本表（核心侧是生成文件 known-event-types.js）。
  */
@@ -64,7 +64,7 @@ const KNOWN_EVENT_TYPES = new Set([
   'assistant/attempt', 'assistant/message',
   'command/done', 'command/run',
   'compaction/end', 'compaction/prune', 'compaction/start', 'compaction/summary',
-  'deliverables/presented', 'developer/message',
+  'deliverables/presented', 'developer/message', 'environment/change',
   'feedback/message-delete', 'feedback/message-put', 'feedback/record',
   'goal/change', 'hook/invoked', 'hook/result', 'image/offload',
   'job/registered', 'job/settled',
@@ -94,7 +94,7 @@ function readPackageVersion(file) {
 }
 
 /**
- * 取启动应用的版本（与核心 APP_IDENTITY.version 同源）。0.3.0 的 profile 由
+ * 取启动应用的版本（与核心 APP_IDENTITY.version 同源）。核心的 profile 由
  * profileContext.installAnchor 标记核心安装位置；拿不到稳定来源时退回 argv 扫描。
  * 返回 undefined 表示无法可靠构造必填的 environment.appVersion，由调用方 fail-closed。
  */
@@ -1295,7 +1295,7 @@ export function apply(ctx, config) {
   /**
    * 正常 HTTP 路径由 WebServer 的 auth:'required' + webserver/authorize 在进入 handler 前完成认证，
    * 并以 admission.peer 传入 handler；此时无需再判一次。只有 peer 缺失的直调路径才在这里
-   * 调用 connection.admit(req)（0.3.0-rc.4 为 {rejection} 拒绝 / {peer} 放行）自证；
+   * 调用 connection.admit(req)（已验证核心 0.3.0-rc.4 / 0.4.0-alpha.1 为 {rejection} 拒绝 / {peer} 放行）自证；
    * 围栏抛错或返回意外形状时失败关闭。
    */
   const admissionDenied = (req, res, send, peer, connection) => {
