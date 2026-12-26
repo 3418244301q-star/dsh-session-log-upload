@@ -1,12 +1,12 @@
 # 产出档案 / 更新日志
 
-**插件**：`dsh-session-sync`（跨渠道会话日志上传）
-**包名变更**：1.0.0 起改名为 `dsh-session-log-upload`（GitHub 仓库仍为 `dsh-session-sync`）。
+**插件**：`dsh-session-log-upload`（跨渠道会话日志上传；本地工作副本目录仍叫 `dsh-session-sync`）
+**包名变更**：1.0.0 起从 `dsh-session-sync` 改名为 `dsh-session-log-upload`，GitHub 仓库名也同步为 `dsh-session-log-upload`。
 历史上曾用名：`dsh-session-log-anywhere`（0.1.0–0.4.0）、`dsh-session-sync`（0.5.x）。
 下方早期条目中的旧名与本地路径属于当时的记录，未回改。
 **规格来源**：`D:\dsh\3\SPEC-跨渠道会话日志上传.md`
 **首次实现**：2026-11-04
-**当前版本**：2.0.0
+**当前版本**：2.1.0
 
 ---
 
@@ -56,6 +56,7 @@
 | 1.4.0 | 12-16 | 适配 DSH 0.3.0-rc.3（依赖面零变化）；兼容范围加边界断言，防 0.4.0 预发布被误报为兼容 |
 | 1.5.0 | 12-17 | 适配 DSH 0.3.0-rc.4（依赖面零变化）；rc.4 纳入已验证核心与范围边界断言 |
 | 2.0.0 | 12-19 | 审计修复（水位自喂、手动结果、关闭即停、写入布尔、environment 等）；仅支持 DSH 0.3.0-rc.4，移除旧核心/旧插槽/旧兼容路径 |
+| 2.1.0 | 12-27 | 重写 README、适配 DSH 0.3.0-rc.5（仅精确支持）并加固异常准入失败关闭与文档守卫 |
 
 ---
 
@@ -916,6 +917,41 @@ client **56/56**（确认只写一个键、再开一次还会问、关不弹、�
 
 ---
 
+## 2.1.0 — 重写 README、适配 DSH 0.3.0-rc.5 并加固准入
+
+本版重写 `README.md`，把支持范围改为精确的 DSH `0.3.0-rc.5`，并按复审修正文档事实、严格校验异常准入结果、加强文档守卫。默认配置与正常上传行为不变；旧核心（含 `0.3.0-rc.4`）不再兼容。
+
+### README 与发布前提
+
+- 按「安装启用 → 上传模式 → 配置 → 工作方式 → 限制排查 → 兼容性 → 开发验证」重新组织，先说明怎么用，再说明实现和边界；保留全部风险提示，去掉密集括号和流水账式表述。
+- 安装命令改为 rc.5 必需的 `dsh plugin --profile <name> add ...`，并说明目标 profile 与桌面端的区别；修正仓库名、设置路径、行标题和 `.volatile()` 起用版本（3.18.3）。
+- 按实现修正文档：HTTP 2xx 成功、`maxBytes` 限制整个序列化包络且阻塞前的可装前缀仍上传、启动 5 秒扫描的启用前提与排程、`hasKey` 只检测非空凭据且状态不可读时放行启用、429 `Retry-After` 上限、第 4 次连续可重试失败后停止自动重排、手动剩余与混合官方窗口的显示范围、environment 可选字段、配置切换不中止在途请求、主题兜底色等。
+- 补齐 DSH rc.5 所需的 Node 范围并在 `package.json` 的 `engines.node` 同步声明；修正 `check-version` 在提交前/新提交未打标签/打标签三种状态下的说明。
+- GitHub Actions 发布工作流改用 Node `24.22.3`，与 `engines.node` 及 DSH rc.5 的要求一致。
+
+### rc.5 适配
+
+- 顶层 `engines.dsh` 改为字面精确版本 `0.3.0-rc.5`；`dsh.verifiedCoreVersion` 与 `verifiedCoreVersions` 只保留 `0.3.0-rc.5`。
+- `check-compat` 的字面精确断言改为 rc.5；范围边界新增 `0.3.0-rc.4` 反向用例（现共 12 条），继续确认只有 rc.5 匹配。
+- `check-core-parity`、`check-envelope`、`check-runtime` 的核心版本常量与夹具改为 rc.5；相关工具注释同步改为 rc.5。
+- rc.5 官方升级索引没有 `v0.3.0-rc.4` 条目。逐包比较 npm 上的 rc.4 与 rc.5：本插件直接相关的日志上传服务、线格式、会话、environment、设置页客户端与 WebServer 等包源码没有变化；`dsh-client-ui-settings-general` 与 `dsh-client-modules` 只改了内嵌版本/提交号。`@deepseek-ai/schemastery` 仍是 3.20.1，已知事件类型仍为 65 条，rc.5 适配不需要改上传逻辑。
+
+### 准入与测试守卫
+
+- **准入严格失败关闭**：handler 传入的 `peer` 必须是非空对象；缺失时才调用 `connection.admit(req)`。`admit()` 仅接受 `{peer: 非空对象}` 或 `{rejection: 401|403|503}`；值缺失、`null`、空对象/数组、非法 rejection、双键并存及其它形状返回 500，不再当放行。
+- `check-runtime` 增加 HTTP 201/204 成功推进水位、`maxBytes` 阻塞前前缀上传并报 `partial`、畸形准入结果与非法 handler peer 的回归断言。
+- `check-compat` 要求 `verifiedCoreVersion` 与 `verifiedCoreVersions` 都必须且只能是当前精确核心，不能只对一个字段。
+- `check-docs` 同时核对通过数与总数；表中写死的 parity 会话数、档数、比对组数（以及 envelope 会话数）若存在，必须等于实测。
+
+### 验证
+
+- 在受支持的 Node `v24.22.3` 与隔离安装的 `0.3.0-rc.5` 核心上（未动桌面 profile/core）：`check-core-parity` 本机会话全量 × 4 档，0 错误 0 差异，已知事件 65/65；environment 用核心真实 `collectEnvironment` 与插件真实 `collectHostFacts` 对账。
+- `check-runtime` 105/105、`check-client` 72/72、`check-compat` 21/21、`check-package` 12/12、`check-envelope` 本机会话全量 0 差异。
+- 隔离 rc.5 宿主在 Node `v24.22.3` 上实测：插件成功加载，首页 `__DSH_BOOT__` 清单包含 `dsh-session-log-upload` 及其 `client.js`，客户端脚本可取；带登录 cookie 的 `/__dsh-session-log-upload/status` 返回 200（`enabled: false`、`mode: deferred`、`hasKey: false`、`keyRef: DEEPSEEK_API_KEY`），无鉴权返回 401，缺 `x-dsh-sync` 返回 403 `header`。未动桌面 profile 与核心。
+- `check-version` 4/5：提交前 HEAD 仍带 `v2.0.0` 标签，待发布版本为 2.1.0。创建新提交后未打标签即为 5/5，打上 `v2.1.0` 标签后仍为 5/5。
+
+---
+
 ## 2.0.0 — 审计修复与仅支持 DSH 0.3.0-rc.4
 
 本版按两篇审计报告的复核结论修复问题，并把兼容范围收敛到唯一验证过的核心
@@ -1430,31 +1466,31 @@ parity 220/220、envelope 55 会话 0 差异、`check-docs` 通过。
 
 | 脚本 | 作用 | 现在的状态 |
 |---|---|---|
-| `tools/check-core-parity.mjs` | 从 0.3.0-rc.4 隔离核心（`DSH_CORE_DIR`）或 `app.asar` 取出核心包原样跑，与本插件逐字节对账；environment 用核心真实 `collectEnvironment` 与插件真实 `collectHostFacts`（DSH_CORE_DIR 模式），校验已知事件表 65/65 | 本机会话数 × 4 档，**`mismatches` 必须为 0**（不写死会话数）；空语料或核心不是 rc.4 时 exit 2 |
-| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、串行、重试、卸载、状态端点、准入围栏、environment、畸形水位、聚合跳过项） | **91/91** |
+| `tools/check-core-parity.mjs` | 从 0.3.0-rc.5 隔离核心（`DSH_CORE_DIR`）或 `app.asar` 取出核心包原样跑，与本插件逐字节对账；environment 用核心真实 `collectEnvironment` 与插件真实 `collectHostFacts`（DSH_CORE_DIR 模式），校验已知事件表 65/65 | 本机会话数 × 4 档，**`mismatches` 必须为 0**（不写死会话数）；空语料或核心不是 rc.5 时 exit 2 |
+| `tools/check-runtime.mjs` | mock fetch + mock ctx 跑 Host 行为（结果码、串行、重试、卸载、状态端点、严格准入围栏、2xx 成功、maxBytes 前缀上传、environment、畸形水位、聚合跳过项） | **105/105** |
 | `tools/check-client.mjs` | 假 `__ModuleLoader__` 里跑设置页控件：结果提示、每次开启的确认、写失败/返回 false/抛错、无 key 提醒、无宿主包 require、hooks.config 绑定、通知 effect 计时/清理 | **72/72** |
 | `tools/check-package.mjs` | 跑 `npm pack --dry-run`，核 `files` 有没有漏掉对外产物（位图）、有没有混入内部文件 | **12/12** |
-| `tools/check-compat.mjs` | 拿 rc.4 核心核顶层 `engines.dsh` 的字面精确版本、范围边界、已验证核心清单、客户端契约串（并报归属包） | **20/20** |
+| `tools/check-compat.mjs` | 拿 rc.5 核心核顶层 `engines.dsh` 的字面精确版本、范围边界、两个已验证核心字段均严格等于当前核心、客户端契约串（并报归属包） | **21/21** |
 | `tools/check-envelope.mjs` | 分段/水位的回归护栏（与 `tools/reference/` 比对，读真实日志；支持 `--limit`） | 0 差异；0 会话时 exit 2 |
 | `tools/check-version.mjs` | `package.json`、CHANGELOG 抬头与总表、git 标签三处是否同一版本 | **5/5** |
-| `tools/check-docs.mjs` | 跑上面七个套件，与上面这张表比对数字 | 文档数字与实测一致 |
+| `tools/check-docs.mjs` | 跑上面七个套件，与上面这张表比对通过数/总数及写死的会话/比对数字 | 文档数字与实测一致 |
 
-> `DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-docs.mjs` 会跑一遍套件（含版本守卫）并与本表比对。它盯的是**能被我改错的部分**：
-> runtime / client 的断言条数、parity 与 envelope 的内部一致性（会话数 × 档数 = 比对组数）以及
-> 必须是 0 的差异数。**会话数本身不做硬比对**——它随本机日志增长，今天 55、明天可能 58，
-> 那是环境在变，不是文档写错。
+> `DSH_CORE_DIR=<0.3.0-rc.5-install-root> node tools/check-docs.mjs` 会跑一遍套件（含版本守卫）并与本表比对。它盯的是**能被我改错的部分**：
+> runtime / client 等套件的通过数与总数（分子、分母都比）、parity 与 envelope 的内部一致性（会话数 × 档数 = 比对组数）以及
+> 必须是 0 的差异数；若表中写死了会话数或比对组数，也会与本次实测比较。会话数随本机日志变化，
+> 所以说明文字不写死会话数。
 
 复跑（在仓库根目录）：
 
 ```bash
 node tools/check-package.mjs       # 打包完整性：files 是否带上了 assets/、有没有混入内部文件
-DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-compat.mjs
-DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-core-parity.mjs
+DSH_CORE_DIR=<0.3.0-rc.5-install-root> node tools/check-compat.mjs
+DSH_CORE_DIR=<0.3.0-rc.5-install-root> node tools/check-core-parity.mjs
 node tools/check-runtime.mjs
 node tools/check-client.mjs
 node tools/check-envelope.mjs
 node tools/check-version.mjs       # 版本号 / CHANGELOG / git 标签是否一致
-DSH_CORE_DIR=<0.3.0-rc.4-install-root> node tools/check-docs.mjs  # 上面这张表与本文件数字的守卫
+DSH_CORE_DIR=<0.3.0-rc.5-install-root> node tools/check-docs.mjs  # 上面这张表与本文件数字的守卫
 ```
 
 ---

@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-log-upload",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "description": "Sync the canonical DSH session log for sessions driven by non-official model channels (ollama-local, pi-ai, OpenAI-compatible) to DeepSeek, sharing the built-in watermark.",
   "main": "index.js",
@@ -25,15 +25,16 @@
     "tools/"
   ],
   "engines": {
-    "dsh": "0.3.0-rc.4"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.3.0-rc.5"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
-    "verifiedCoreVersion": "0.3.0-rc.4",
+    "verifiedCoreVersion": "0.3.0-rc.5",
     "verifiedCoreVersions": [
-      "0.3.0-rc.4"
+      "0.3.0-rc.5"
     ],
     "client": {
       "platform": "web",

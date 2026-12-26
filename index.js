@@ -7,7 +7,7 @@
  * 把同一个顶层字段送到 api.deepseek.com，并且**用内置插件同一套水位事件**
  * （session-log-deepseek/delivery-accepted）落盘，两条路径不会互相重复。
  *
- * 只支持 DSH 0.3.0-rc.4（见 package.json 顶层 engines.dsh）。
+ * 只支持 DSH 0.3.0-rc.5（见 package.json 顶层 engines.dsh）。
  */
 
 import fs from 'node:fs';
@@ -54,7 +54,7 @@ const OFFICIAL_PROVIDER = 'deepseek-official';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 
 /**
- * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.3.0-rc.4，65 条）。
+ * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.3.0-rc.5，65 条）。
  * 只有**未知类型** + ignorable 才透传 surfaceOp/sourceEventSeqs，已知类型一律不带。
  * 核心增删事件类型时同步本表（核心侧是生成文件 known-event-types.js）。
  */
@@ -1295,28 +1295,41 @@ export function apply(ctx, config) {
   /**
    * 正常 HTTP 路径由 WebServer 的 auth:'required' + webserver/authorize 在进入 handler 前完成认证，
    * 并以 admission.peer 传入 handler；此时无需再判一次。只有 peer 缺失的直调路径才在这里
-   * 调用 connection.admit(req)（0.3.0-rc.4 为 {rejection} 拒绝 / {peer} 放行）自证；
-   * 围栏抛错或返回意外形状时失败关闭。
+   * 调用 connection.admit(req)（0.3.0-rc.5 为 {rejection: 401|403|503} 或 {peer}）。
+   * 对两处结果都做严格值校验；畸形值、非法 rejection 或抛错一律失败关闭（500）。
    */
+  const isAdmittedPeer = (value) => value !== null && typeof value === 'object'
+    && !Array.isArray(value) && Object.keys(value).length > 0;
   const admissionDenied = (req, res, send, peer, connection) => {
-    if (peer !== undefined) return false;
-    let rejection;
     try {
+      if (peer !== undefined) {
+        if (!isAdmittedPeer(peer)) throw new Error('route handler supplied an invalid peer');
+        return false;
+      }
       const admission = connection.admit(req);
-      if (admission === null || typeof admission !== 'object') {
+      if (admission === null || typeof admission !== 'object' || Array.isArray(admission)) {
         throw new Error('connection.admit returned an unexpected result');
       }
-      if ('rejection' in admission) rejection = admission.rejection;
-      else if ('peer' in admission) rejection = undefined;
-      else throw new Error('connection.admit returned an unexpected result');
+      const keys = Object.keys(admission);
+      if (keys.length !== 1) throw new Error('connection.admit returned an unexpected result');
+      if (keys[0] === 'rejection') {
+        const rejection = admission.rejection;
+        if (rejection !== 401 && rejection !== 403 && rejection !== 503) {
+          throw new Error('connection.admit returned an invalid rejection');
+        }
+        send(rejection, { ok: false, code: 'admission' });
+        return true;
+      }
+      if (keys[0] === 'peer') {
+        if (!isAdmittedPeer(admission.peer)) throw new Error('connection.admit returned an invalid peer');
+        return false;
+      }
+      throw new Error('connection.admit returned an unexpected result');
     } catch (error) {
       log('warn', `connection admission check failed: ${error?.message ?? error}`);
       send(500, { ok: false, code: 'admission' });
       return true;
     }
-    if (rejection === undefined) return false;
-    send(rejection, { ok: false, code: 'admission' });
-    return true;
   };
 
   /** 服务就绪后才注册路由；服务或插件卸载时自动注销。 */

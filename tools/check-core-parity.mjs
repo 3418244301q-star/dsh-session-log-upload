@@ -1,5 +1,5 @@
 /**
- * 与核心包的线格式逐字节对账（仅 DSH 0.3.0-rc.4）。
+ * 与核心包的线格式逐字节对账（仅 DSH 0.3.0-rc.5）。
  *
  * 做法：读 DSH_CORE_DIR（或 app.asar）里的 @deepseek-ai/dsh-session-log-deepseek/lib/index.js，
  * 仅把 @deepseek-ai import 换成等价 stub；核心侧 collectEnvironment 使用真实
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openAsar } from './asar.mjs';
 
-const SUPPORTED_CORE = '0.3.0-rc.4';
+const SUPPORTED_CORE = '0.3.0-rc.5';
 const PLUGIN = new URL('../index.js', import.meta.url).href;
 const STORE = new URL('./reference/store.mjs', import.meta.url).href;
 
@@ -60,7 +60,7 @@ try {
 
 if (coreVersion !== SUPPORTED_CORE) {
   console.error(`本插件只支持 DSH ${SUPPORTED_CORE}，当前核心是 ${coreVersion}`);
-  console.error('请用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.4 核心安装根目录（其下有 node_modules/@deepseek-ai/dsh）。');
+  console.error('请用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.5 核心安装根目录（其下有 node_modules/@deepseek-ai/dsh）。');
   process.exit(2);
 }
 
@@ -148,7 +148,7 @@ try {
   try { fs.rmSync(extracted, { force: true }); } catch { /* ignore */ }
 }
 if (typeof core.SessionLogDeepSeekService !== 'function') {
-  console.error('core bundle has no SessionLogDeepSeekService; this plugin only targets DSH 0.3.0-rc.4');
+  console.error('core bundle has no SessionLogDeepSeekService; this plugin only targets DSH 0.3.0-rc.5');
   process.exit(2);
 }
 

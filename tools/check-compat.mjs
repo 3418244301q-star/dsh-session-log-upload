@@ -152,7 +152,7 @@ if (semver === null) {
 let bad = 0;
 let checks_declared = false;
 
-/* ── 1a. 范围边界自检：本插件只支持精确版本 0.3.0-rc.4，其它版本必须全部不匹配。
+/* ── 1a. 范围边界自检：本插件只支持精确版本 0.3.0-rc.5，其它版本必须全部不匹配。
  * 以后要放宽范围时，改 engines.dsh 的同时改这张表，让兼容边界变化被显式审查。 */
 const BOUNDARIES = [
   ['0.2.1-rc.3', false],
@@ -161,7 +161,8 @@ const BOUNDARIES = [
   ['0.3.0-rc.1', false],
   ['0.3.0-rc.2', false],
   ['0.3.0-rc.3', false],
-  ['0.3.0-rc.4', true],
+  ['0.3.0-rc.4', false],
+  ['0.3.0-rc.5', true],
   ['0.3.0', false],
   ['0.3.1-rc.1', false],
   ['0.4.0-rc.1', false],
@@ -180,17 +181,17 @@ if (boundariesOk !== boundaries.length) {
     console.error(`      ${item.version} 应为${item.expected ? '匹配' : '不匹配'}，实际${item.actual ? '匹配' : '不匹配'}`);
   }
 } else {
-  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（仅 0.3.0-rc.4 匹配；其它版本都不匹配）`);
+  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（仅 0.3.0-rc.5 匹配；其它版本都不匹配）`);
 }
 
-/* 语义上“只匹配 rc.4”的区间（如 >=rc.4 <rc.5）与字面精确版本无法靠边界样例区分；
+/* 语义上“只匹配 rc.5”的区间（如 >=rc.5 <rc.6）与字面精确版本无法靠边界样例区分；
  * 这里再断言声明本身就是精确字符串。 */
-const literalOk = range.trim() === '0.3.0-rc.4';
+const literalOk = range.trim() === '0.3.0-rc.5';
 if (!literalOk) {
   bad += 1;
-  console.error(`FAIL  engines.dsh 不是字面精确版本 0.3.0-rc.4：${JSON.stringify(range)}`);
+  console.error(`FAIL  engines.dsh 不是字面精确版本 0.3.0-rc.5：${JSON.stringify(range)}`);
 } else {
-  console.log('精确版本          engines.dsh 字面为 0.3.0-rc.4');
+  console.log('精确版本          engines.dsh 字面为 0.3.0-rc.5');
 }
 
 /* ── 1. engines.dsh 对装机核心（核心用 includePrerelease: true） ── */
@@ -199,7 +200,7 @@ if (!matches) {
   bad += 1;
   console.error(`FAIL  engines.dsh 不匹配核心 ${coreVersion}`);
   console.error(`      当前范围: ${range}`);
-  console.error('      本插件只支持 DSH 0.3.0-rc.4；桌面安装若不是该版本，用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.4 核心。');
+  console.error('      本插件只支持 DSH 0.3.0-rc.5；桌面安装若不是该版本，用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.5 核心。');
 }
 
 /* ── 1b. 记录在案的核心版本必须包含当前核心（Release 标题用 verifiedCoreVersion） ── */
@@ -209,10 +210,10 @@ if (typeof declared !== 'string' || declared.length === 0) {
   bad += 1;
   console.error('FAIL  package.json 缺 dsh.verifiedCoreVersion');
   console.error('      这个字段决定 Release 标题里的「验证过的核心版本」，不能靠记忆。');
-} else if (declared !== coreVersion && !declaredList.includes(coreVersion)) {
+} else if (declared !== coreVersion || declaredList.length !== 1 || declaredList[0] !== coreVersion) {
   bad += 1;
-  console.error(`FAIL  core ${coreVersion} 不在已验证清单里（verifiedCoreVersion=${declared}${declaredList.length ? `, verifiedCoreVersions=${declaredList.join(',')}` : ''}）`);
-  console.error('      核心升级后要重跑套件，然后更新 package.json 与 README 的已验证核心版本。');
+  console.error(`FAIL  已验证核心必须且只能是当前核心 ${coreVersion}（verifiedCoreVersion=${declared}, verifiedCoreVersions=${JSON.stringify(declaredList)}）`);
+  console.error('      核心升级后要重跑套件，然后更新 package.json 与 README 的已验证核心版本；两个字段不能只对一个。');
 } else {
   checks_declared = true;
 }
@@ -253,6 +254,6 @@ if (missing.length > 0) {
 
 console.log(`engines           ${coreVersion} ${matches ? '匹配' : '不匹配'} ${range}`);
 const declaredLabel = [declared, ...declaredList.filter((v) => v !== declared)].filter(Boolean).join(' / ') || '(缺失)';
-console.log(`core version      已验证 ${declaredLabel} · 当前核心 ${coreVersion} ${checks_declared ? '在列' : '不在列'}`);
+console.log(`core version      已验证 ${declaredLabel} · 当前核心 ${coreVersion} ${checks_declared ? '一致' : '不一致'}`);
 console.log(`compat            ${contractsOk + (matches ? 1 : 0) + (checks_declared ? 1 : 0) + boundariesOk + (literalOk ? 1 : 0)}/${CONTRACTS.length + 2 + boundaries.length + 1} passed`);
 process.exit(bad === 0 ? 0 : 1);

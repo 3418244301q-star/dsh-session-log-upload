@@ -1,5 +1,5 @@
 /**
- * 插件运行时验证（仅 DSH 0.3.0-rc.4）：
+ * 插件运行时验证（仅 DSH 0.3.0-rc.5）：
  * mock fetch + mock ctx，覆盖上传/水位/结果码/串行队列/关闭与卸载/
  * environment/路由准入/配置回落与回归用例。
  *
@@ -24,7 +24,7 @@ const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-session-log-uploa
 const fixtureDshDir = path.join(fixtureRoot, 'node_modules', '@deepseek-ai', 'dsh');
 fs.mkdirSync(fixtureDshDir, { recursive: true });
 const fixtureAnchor = path.join(fixtureDshDir, 'package.json');
-fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }));
+fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.5' }));
 process.on('exit', () => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
 
 function makeSessionFromEvents({ id, events, isSeeded = false, inheritedEventCount }) {
@@ -250,18 +250,18 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   const version = __internals.resolveAppVersion({
     get: (name) => (name === 'profileContext' ? { installAnchor: fixtureAnchor } : undefined),
   });
-  check('appVersion resolves from profileContext.installAnchor', version === '0.3.0-rc.4', String(version));
+  check('appVersion resolves from profileContext.installAnchor', version === '0.3.0-rc.5', String(version));
 
   const linuxEnv = __internals.buildEnvironment({
-    appVersion: '0.3.0-rc.4',
+    appVersion: '0.3.0-rc.5',
     hostFacts: { osName: 'linux', osVersion: 'linux 6.1', appArch: 'x64' },
   });
   check('environment always carries the required core fields',
     JSON.stringify(Object.keys(linuxEnv)) === JSON.stringify(['appVersion', 'osName', 'osVersion', 'appArch'])
-      && linuxEnv.appVersion === '0.3.0-rc.4' && linuxEnv.osName === 'linux',
+      && linuxEnv.appVersion === '0.3.0-rc.5' && linuxEnv.osName === 'linux',
     JSON.stringify(linuxEnv));
   const winEnv = __internals.buildEnvironment({
-    appVersion: '0.3.0-rc.4',
+    appVersion: '0.3.0-rc.5',
     hostFacts: {
       osName: 'windows', osVersion: '10.0.22631.2861', osVersionFull: '10.0.22631.2861',
       osBuild: '22631', osArch: 'x64', appArch: 'x64',
@@ -315,7 +315,7 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   check('payload is dsh_session_log v1', log?.version === 1 && log?.sessionFormatVersion === 4, `version=${log?.version}`);
   const env = log?.environment;
   check('real payload carries complete environment + otel execution facts',
-    env?.appVersion === '0.3.0-rc.4'
+    env?.appVersion === '0.3.0-rc.5'
       && env?.osName === (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform)
       && typeof env?.osVersion === 'string'
       && env?.appArch === process.arch
@@ -794,7 +794,7 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   dispose();
 }
 
-/* 14) 路由与准入围栏（0.3.0-rc.4 只有 connection.admit） */
+/* 14) 路由与准入围栏（0.3.0-rc.5 只有 connection.admit） */
 {
   // admit 拒绝
   {
@@ -803,6 +803,15 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
     const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
     const res = await post(uploadRoute(routes));
     check('connection.admit rejection is honoured', res.status === 401 && res.json.code === 'admission' && requests.length === 0, JSON.stringify(res.json));
+    dispose();
+  }
+  for (const rejection of [403, 503]) {
+    const { session } = makeSession({ id: `session-fence-deny-${rejection}` });
+    const connection = { admit: () => ({ rejection }) };
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes));
+    check(`connection.admit rejection ${rejection} is honoured`,
+      res.status === rejection && res.json.code === 'admission' && requests.length === 0, JSON.stringify(res.json));
     dispose();
   }
   // admit 放行
@@ -830,6 +839,45 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
     const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
     const res = await post(uploadRoute(routes));
     check('an unexpected connection.admit shape fails closed', res.status === 500 && requests.length === 0, JSON.stringify(res.json));
+    dispose();
+  }
+  // admit 返回畸形值：值缺失、null、非法 rejection、非对象 peer、双键并存都必须 500
+  {
+    const malformed = [
+      ['peer undefined', { peer: undefined }],
+      ['rejection undefined', { rejection: undefined }],
+      ['peer null', { peer: null }],
+      ['rejection zero', { rejection: 0 }],
+      ['peer empty object', { peer: {} }],
+      ['peer array', { peer: [] }],
+      ['both peer and rejection', { peer: { id: 'p' }, rejection: 401 }],
+    ];
+    for (let index = 0; index < malformed.length; index += 1) {
+      const [label, admission] = malformed[index];
+      const { session } = makeSession({ id: `session-fence-malformed-${index}` });
+      const connection = { admit: () => admission };
+      const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+      const res = await post(uploadRoute(routes));
+      check(`malformed connection.admit (${label}) fails closed`,
+        res.status === 500 && res.json.code === 'admission' && requests.length === 0, JSON.stringify(res.json));
+      dispose();
+    }
+  }
+  // handler 传入非对象 Peer：不能绕过 admit，必须 500
+  {
+    const { session } = makeSession({ id: 'session-fence-handler-null' });
+    let admitCalls = 0;
+    const connection = {
+      admit: () => {
+        admitCalls += 1;
+        return { peer: { id: 'should-not-be-asked' } };
+      },
+    };
+    const { routes, requests, dispose } = await boot({ ...base, mode: 'manual' }, [{ session }], { connection });
+    const res = await post(uploadRoute(routes), { peer: null });
+    check('a null route peer fails closed without calling admit',
+      res.status === 500 && res.json.code === 'admission' && admitCalls === 0 && requests.length === 0,
+      JSON.stringify({ res: res.json, admitCalls }));
     dispose();
   }
   // 路由层已给 Peer：不再调用 admit
@@ -1017,6 +1065,48 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   const before = routes.length;
   dispose();
   check('route registrations are disposed with the plugin', before === 2 && routes.length === 0, `before=${before} after=${routes.length}`);
+}
+
+/* 21) HTTP 2xx 均按成功处理：201 / 204 也推进水位（与核心 response.ok 一致） */
+for (const status of [201, 204]) {
+  const { session } = makeSession({ id: `session-accept-${status}` });
+  const { requests, emit, dispose } = await boot({ ...base }, [{ session }]);
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return { status, ok: true, text: async () => '', headers: { entries: () => [] } };
+  };
+  emit(session, { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await wait(120);
+  check(`HTTP ${status} is accepted and advances the watermark`,
+    requests.length === 1 && session.appended.length === 1 && session.appended[0].data.throughSeq === 3,
+    `requests=${requests.length} appended=${JSON.stringify(session.appended)}`);
+  dispose();
+}
+
+/* 22) maxBytes 限制完整序列化包络；阻塞事件前的可装前缀仍上传 */
+{
+  const events = [
+    { type: 'request/header', seq: 0, time: 0, data: { header: { config: { provider: 'ollama-local', model: 'm' } }, reason: 'initial' } },
+    { type: 'user/message', seq: 1, time: 1, data: { message: { role: 'user', content: [{ type: 'text', text: 'small prefix' }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+    { type: 'user/message', seq: 2, time: 2, data: { message: { role: 'user', content: [{ type: 'text', text: 'z'.repeat(6000) }] }, turn: 1, step: 1 }, surfaceOp: 'append' },
+    { type: 'turn/end', seq: 3, time: 3, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const { session } = makeSessionFromEvents({ id: 'session-maxbytes-prefix', events });
+  const { routes, requests, dispose } = await boot({ ...base, mode: 'manual', maxBytes: 1200 }, [{ session }]);
+  const result = await post(uploadRoute(routes));
+  const first = requests[0]?.dsh_session_log;
+  const envelopeBytes = first === undefined ? -1 : Buffer.byteLength(JSON.stringify(first), 'utf8');
+  check('maxBytes lets the fitting prefix upload and stops before the oversized event',
+    requests.length === 1 && first?.throughSeq === 1
+      && JSON.stringify(first?.events?.map((event) => event.seq)) === '[0,1]'
+      && envelopeBytes <= 1200 && session.appended.length === 1 && session.appended[0].data.throughSeq === 1,
+    `requests=${requests.length} size=${envelopeBytes} appended=${JSON.stringify(session.appended)}`);
+  check('manual result after an uploaded prefix is partial with blocked and blockedSeq',
+    result.json.code === 'partial' && result.json.ok === false && result.json.sessions === 1
+      && result.json.requests === 1 && result.json.blocked === 1 && result.json.blockedSeq === 2
+      && result.json.failures === 0 && result.json.remaining === 2,
+    JSON.stringify(result.json));
+  dispose();
 }
 
 const failed = results.filter((result) => !result.pass);

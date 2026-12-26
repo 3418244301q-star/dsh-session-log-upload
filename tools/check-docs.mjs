@@ -16,6 +16,21 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
 const CHANGELOG = path.join(ROOT, 'CHANGELOG.md');
 
+/** 解析套件输出里的「通过/总数」，分子分母都要核。 */
+const passedRatio = (out) => {
+  const m = out.match(/(\d+)\/(\d+) passed/);
+  return { passed: Number(m?.[1] ?? NaN), total: Number(m?.[2] ?? NaN) };
+};
+
+const expectPassedRatio = (label) => (row, actual) => {
+  const m = row.match(/\*\*(\d+)\/(\d+)\*\*/);
+  if (!m) return [`cannot parse the ${label} row`];
+  const problems = [];
+  if (Number(m[1]) !== actual.passed) problems.push(`${label} ${m[1]} != ${actual.passed}`);
+  if (Number(m[2]) !== actual.total) problems.push(`${label} total ${m[2]} != ${actual.total}`);
+  return problems;
+};
+
 /** 每个套件：怎么跑、从输出里抠哪几个数字、表里对应哪一行。 */
 const SUITES = [
   {
@@ -39,10 +54,32 @@ const SUITES = [
       // 会话数随本机日志变化（55 → 45 就让这句谎话骗过了一轮守卫），不该写死。
       const m = row.match(/(\d+)\s*会话\s*×\s*(\d+)\s*档\s*=\s*(\d+)\/(\d+)/);
       if (m) {
-        if (Number(m[1]) * Number(m[2]) !== Number(m[3])) {
+        const sessions = Number(m[1]);
+        const tiers = Number(m[2]);
+        const comparisons = Number(m[3]);
+        const total = Number(m[4]);
+        if (sessions * tiers !== comparisons) {
           problems.push(`row is not self-consistent: ${m[1]} x ${m[2]} != ${m[3]}`);
         }
-        if (Number(m[3]) !== Number(m[4])) problems.push(`passed/total mismatch in row: ${m[3]}/${m[4]}`);
+        if (comparisons !== total) problems.push(`passed/total mismatch in row: ${m[3]}/${m[4]}`);
+        if (sessions !== actual.sessions) problems.push(`row sessions ${m[1]} != actual ${actual.sessions}`);
+        if (tiers !== 4) problems.push(`row tiers ${m[2]} != actual 4`);
+        if (comparisons !== actual.comparisons) problems.push(`row comparisons ${m[3]} != actual ${actual.comparisons}`);
+        if (total !== actual.comparisons) problems.push(`row total ${m[4]} != actual ${actual.comparisons}`);
+      }
+      // 兼容其它常见写法：任何写死的「N 会话」「N 档」「N 组 / N 次比对」都要与实测一致。
+      for (const match of row.matchAll(/(\d+)\s*会话/g)) {
+        if (Number(match[1]) !== actual.sessions) {
+          problems.push(`row sessions ${match[1]} != actual ${actual.sessions}`);
+        }
+      }
+      for (const match of row.matchAll(/(\d+)\s*档/g)) {
+        if (Number(match[1]) !== 4) problems.push(`row tiers ${match[1]} != actual 4`);
+      }
+      for (const match of row.matchAll(/(\d+)\s*(?:组|次比对|comparisons?\b)/gi)) {
+        if (Number(match[1]) !== actual.comparisons) {
+          problems.push(`row comparisons ${match[1]} != actual ${actual.comparisons}`);
+        }
       }
       return problems;
     },
@@ -50,52 +87,32 @@ const SUITES = [
   {
     name: 'check-runtime.mjs',
     row: /check-runtime\.mjs/,
-    parse: (out) => Number(out.match(/(\d+)\/\d+ passed/)?.[1] ?? NaN),
-    expect: (row, actual) => {
-      const m = row.match(/\*\*(\d+)\/\d+\*\*/);
-      if (!m) return ['cannot parse the runtime row'];
-      return Number(m[1]) === actual ? [] : [`runtime ${m[1]} != ${actual}`];
-    },
+    parse: passedRatio,
+    expect: expectPassedRatio('runtime'),
   },
   {
     name: 'check-client.mjs',
     row: /check-client\.mjs/,
-    parse: (out) => Number(out.match(/(\d+)\/\d+ passed/)?.[1] ?? NaN),
-    expect: (row, actual) => {
-      const m = row.match(/\*\*(\d+)\/\d+\*\*/);
-      if (!m) return ['cannot parse the client row'];
-      return Number(m[1]) === actual ? [] : [`client ${m[1]} != ${actual}`];
-    },
+    parse: passedRatio,
+    expect: expectPassedRatio('client'),
   },
   {
     name: 'check-version.mjs',
     row: /check-version\.mjs/,
-    parse: (out) => Number(out.match(/(\d+)\/\d+ passed/)?.[1] ?? NaN),
-    expect: (row, actual) => {
-      const m = row.match(/\*\*(\d+)\/\d+\*\*/);
-      if (!m) return ['cannot parse the version row'];
-      return Number(m[1]) === actual ? [] : [`version ${m[1]} != ${actual}`];
-    },
+    parse: passedRatio,
+    expect: expectPassedRatio('version'),
   },
   {
     name: 'check-package.mjs',
     row: /check-package\.mjs/,
-    parse: (out) => Number(out.match(/package\s+(\d+)\/\d+ passed/)?.[1] ?? NaN),
-    expect: (row, actual) => {
-      const m = row.match(/\*\*(\d+)\/\d+\*\*/);
-      if (!m) return ['cannot parse the package row'];
-      return Number(m[1]) === actual ? [] : [`package ${m[1]} != ${actual}`];
-    },
+    parse: passedRatio,
+    expect: expectPassedRatio('package'),
   },
   {
     name: 'check-compat.mjs',
     row: /check-compat\.mjs/,
-    parse: (out) => Number(out.match(/compat\s+(\d+)\/\d+ passed/)?.[1] ?? NaN),
-    expect: (row, actual) => {
-      const m = row.match(/\*\*(\d+)\/\d+\*\*/);
-      if (!m) return ['cannot parse the compat row'];
-      return Number(m[1]) === actual ? [] : [`compat ${m[1]} != ${actual}`];
-    },
+    parse: passedRatio,
+    expect: expectPassedRatio('compat'),
   },
   {
     name: 'check-envelope.mjs',
@@ -106,8 +123,12 @@ const SUITES = [
       return { sessions, mismatches };
     },
     expect: (row, actual) => {
-      // 会话数不写死；只要求"差异为 0"。
-      return actual.mismatches !== 0 ? [`envelope mismatches ${actual.mismatches} != 0`] : [];
+      const problems = [];
+      if (actual.mismatches !== 0) problems.push(`envelope mismatches ${actual.mismatches} != 0`);
+      // 表里若写死了会话数（排除“0 会话时 exit 2”这种条件说明），必须等于实测。
+      const m = row.match(/(\d+)\s*会话(?!时)/);
+      if (m && Number(m[1]) !== actual.sessions) problems.push(`envelope sessions ${m[1]} != actual ${actual.sessions}`);
+      return problems;
     },
   },
 ];
