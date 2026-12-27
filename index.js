@@ -7,7 +7,7 @@
  * 把同一个顶层字段送到 api.deepseek.com，并且**用内置插件同一套水位事件**
  * （session-log-deepseek/delivery-accepted）落盘，两条路径不会互相重复。
  *
- * 只支持 DSH 0.3.0-rc.5（见 package.json 顶层 engines.dsh）。
+ * 支持 DSH 0.4 线且 >=0.4.0-rc.1（见 package.json 顶层 engines.dsh）。
  */
 
 import fs from 'node:fs';
@@ -54,7 +54,7 @@ const OFFICIAL_PROVIDER = 'deepseek-official';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 
 /**
- * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.3.0-rc.5，65 条）。
+ * 核心 KNOWN_SESSION_EVENT_TYPES 的本地副本（对照 @deepseek-ai/dsh-session 0.4.0-rc.1，66 条）。
  * 只有**未知类型** + ignorable 才透传 surfaceOp/sourceEventSeqs，已知类型一律不带。
  * 核心增删事件类型时同步本表（核心侧是生成文件 known-event-types.js）。
  */
@@ -64,7 +64,7 @@ const KNOWN_EVENT_TYPES = new Set([
   'assistant/attempt', 'assistant/message',
   'command/done', 'command/run',
   'compaction/end', 'compaction/prune', 'compaction/start', 'compaction/summary',
-  'deliverables/presented', 'developer/message',
+  'deliverables/presented', 'developer/message', 'environment/change',
   'feedback/message-delete', 'feedback/message-put', 'feedback/record',
   'goal/change', 'hook/invoked', 'hook/result', 'image/offload',
   'job/registered', 'job/settled',
@@ -414,7 +414,7 @@ function wireEvent(event) {
       if (!KNOWN_EVENT_TYPES.has(event.type) && event.ignorable === true) {
         const out = { ...common, type: event.type };
         if (event.surfaceOp !== undefined) out.surfaceOp = event.surfaceOp;
-        if (event.sourceEventSeqs !== undefined) out.sourceEventSeqs = event.sourceEventSeqs.map(Number);
+        if (event.sourceEventSeqs !== undefined) out.sourceEventSeqs = event.sourceEventSeqs;
         return out;
       }
       return { ...common, type: event.type };
@@ -1295,7 +1295,7 @@ export function apply(ctx, config) {
   /**
    * 正常 HTTP 路径由 WebServer 的 auth:'required' + webserver/authorize 在进入 handler 前完成认证，
    * 并以 admission.peer 传入 handler；此时无需再判一次。只有 peer 缺失的直调路径才在这里
-   * 调用 connection.admit(req)（0.3.0-rc.5 为 {rejection: 401|403|503} 或 {peer}）。
+   * 调用 connection.admit(req)（0.4.0-rc.1 为 {rejection: 401|403|503} 或 {peer}）。
    * 对两处结果都做严格值校验；畸形值、非法 rejection 或抛错一律失败关闭（500）。
    */
   const isAdmittedPeer = (value) => value !== null && typeof value === 'object'

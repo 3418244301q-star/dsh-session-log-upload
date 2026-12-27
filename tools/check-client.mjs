@@ -1,5 +1,5 @@
 /**
- * Client 半场离线验证（仅 DSH 0.3.0 的 settings.general.group.data.item 插槽）：
+ * Client 半场离线验证（DSH 0.4.0-rc.1 的 settings.general.group.data.item 插槽）：
  * 不打开浏览器，把 client.js 塞进假的 __ModuleLoader__ 与极简 React 里跑。
  *
  *   node tools/check-client.mjs

@@ -2,9 +2,11 @@
  * 兼容性守卫：拿**装机的**核心，核两件会静默失效的事。
  *
  * 1. `engines.dsh` 是否真的匹配装机核心版本（F14）
- *    预发布版本的 semver 规则是：范围里必须存在「major.minor.patch 完全相同且自身带预发布
- *    标签」的比较符，否则预发布版本一律不算匹配。核心每进一个 minor 预发布，范围就要人肉补
- *    一个 tuple；漏了不报错、不告警，只会从市场的兼容筛选里静默消失。
+ *    核心用 `semver.satisfies(version, range, { includePrerelease: true })` 判断。
+ *    这个模式下，`>=0.4.0` 仍不匹配 `0.4.0-rc.1`（预发布低于同版本正式版），所以兼容
+ *    0.4.0-rc.1 时下界必须写成 `>=0.4.0-rc.1`。范围放宽后还要防止误收低于 rc.1 的
+ *    0.4.0 预发布；同时用 `<0.5.0-0` 封住 0.5.0 及以后版本，避免对未验证的固定线格式
+ *    与本地已知事件表作未来兼容承诺。
  *    这里用真 semver（不是自己写一个近似实现——那正是这个 bug 的来源）对着装机版本算一次。
  *
  * 2. 客户端契约串是否还在，以及它们各自落在**哪个包**（F15）
@@ -152,8 +154,8 @@ if (semver === null) {
 let bad = 0;
 let checks_declared = false;
 
-/* ── 1a. 范围边界自检：本插件只支持精确版本 0.3.0-rc.5，其它版本必须全部不匹配。
- * 以后要放宽范围时，改 engines.dsh 的同时改这张表，让兼容边界变化被显式审查。 */
+/* ── 1a. 范围边界自检：只匹配 0.4 线且不低于 0.4.0-rc.1；低于 rc.1 的预发布与 0.5.0+ 都不匹配。
+ * 改下界或收紧范围时，同时改这张表，让兼容边界变化被显式审查。 */
 const BOUNDARIES = [
   ['0.2.1-rc.3', false],
   ['0.2.2-rc.5', false],
@@ -162,11 +164,22 @@ const BOUNDARIES = [
   ['0.3.0-rc.2', false],
   ['0.3.0-rc.3', false],
   ['0.3.0-rc.4', false],
-  ['0.3.0-rc.5', true],
+  ['0.3.0-rc.5', false],
   ['0.3.0', false],
   ['0.3.1-rc.1', false],
-  ['0.4.0-rc.1', false],
-  ['0.4.0', false],
+  ['0.4.0-alpha.1', false],
+  ['0.4.0-alpha.3', false],
+  ['0.4.0-beta.1', false],
+  ['0.4.0-rc.0', false],
+  ['0.4.0-rc.1', true],
+  ['0.4.0-rc.2', true],
+  ['0.4.0', true],
+  ['0.4.1-rc.1', true],
+  ['0.4.1', true],
+  ['0.5.0-alpha.1', false],
+  ['0.5.0-rc.1', false],
+  ['0.5.0', false],
+  ['1.0.0', false],
 ];
 const boundaries = BOUNDARIES.map(([version, expected]) => ({
   version,
@@ -181,17 +194,19 @@ if (boundariesOk !== boundaries.length) {
     console.error(`      ${item.version} 应为${item.expected ? '匹配' : '不匹配'}，实际${item.actual ? '匹配' : '不匹配'}`);
   }
 } else {
-  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（仅 0.3.0-rc.5 匹配；其它版本都不匹配）`);
+  console.log(`范围边界          ${boundariesOk}/${boundaries.length} 符合（仅 0.4 线且 >=0.4.0-rc.1；早期预发布与 0.5.0+ 不匹配）`);
 }
 
-/* 语义上“只匹配 rc.5”的区间（如 >=rc.5 <rc.6）与字面精确版本无法靠边界样例区分；
- * 这里再断言声明本身就是精确字符串。 */
-const literalOk = range.trim() === '0.3.0-rc.5';
+/* 边界样例不能代替对声明字符串本身的检查：避免误写成不含 rc.1 的 >=0.4.0，或漏掉上界，
+ * 或在范围前后夹带不可审查内容。 */
+const LITERAL_RANGE = '>=0.4.0-rc.1 <0.5.0-0';
+const VERIFIED_CORE = '0.4.0-rc.1';
+const literalOk = range.trim() === LITERAL_RANGE;
 if (!literalOk) {
   bad += 1;
-  console.error(`FAIL  engines.dsh 不是字面精确版本 0.3.0-rc.5：${JSON.stringify(range)}`);
+  console.error(`FAIL  engines.dsh 不是 ${LITERAL_RANGE}：${JSON.stringify(range)}`);
 } else {
-  console.log('精确版本          engines.dsh 字面为 0.3.0-rc.5');
+  console.log(`范围声明          engines.dsh 字面为 ${LITERAL_RANGE}`);
 }
 
 /* ── 1. engines.dsh 对装机核心（核心用 includePrerelease: true） ── */
@@ -200,7 +215,8 @@ if (!matches) {
   bad += 1;
   console.error(`FAIL  engines.dsh 不匹配核心 ${coreVersion}`);
   console.error(`      当前范围: ${range}`);
-  console.error('      本插件只支持 DSH 0.3.0-rc.5；桌面安装若不是该版本，用 DSH_CORE_DIR 指向隔离的 0.3.0-rc.5 核心。');
+  console.error(`      本插件要求 DSH ${LITERAL_RANGE}；当前验证核心是 ${VERIFIED_CORE}。`);
+  console.error(`      桌面安装若不满足该范围，用 DSH_CORE_DIR 指向隔离的 ${VERIFIED_CORE} 核心。`);
 }
 
 /* ── 1b. 记录在案的核心版本必须包含当前核心（Release 标题用 verifiedCoreVersion） ── */

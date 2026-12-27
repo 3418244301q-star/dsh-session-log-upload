@@ -15,7 +15,7 @@ DSH 内置的会话日志上传功能只会随官方模型的请求发送日志�
 
 ## 安装与启用
 
-本插件只支持 DSH `0.3.0-rc.5`，精确版本；其它版本不会加载。运行在 DSH rc.5 支持的 Node 上（`^24.22.3` 或 `>=26.13.1`）。依赖细节见「[兼容性](#兼容性)」。
+本插件要求 DSH 为 0.4 线且版本不低于 `0.4.0-rc.1`（`engines.dsh`: `>=0.4.0-rc.1 <0.5.0-0`），本次在 `0.4.0-rc.1` 上验证；低于 rc.1 的 0.4.0 预发布（alpha / beta / rc.0 等）、`0.3.x` 与 `0.5.0` 起的版本不会加载。运行在 DSH 要求的 Node 上（`^24.22.3` 或 `>=26.13.1`）。依赖细节见「[兼容性](#兼容性)」。
 
 npm 包名和 GitHub 仓库名都是 `dsh-session-log-upload`。
 
@@ -144,14 +144,14 @@ dsh plugin --profile web add ./dsh-session-log-upload-X.Y.Z.tgz
 
 | 依赖 | 要求 | 说明 |
 |---|---|---|
-| DSH 核心 | 顶层 `engines.dsh` 精确为 `0.3.0-rc.5` | 只支持并验证 DSH `0.3.0-rc.5`；`0.2.x`、`0.3.0-rc.1` 至 `rc.4`、`0.3.0`、`0.4.0-*` 等均不匹配 |
-| Node.js | `engines.node`: `^24.22.3` 或 `>=26.13.1` | 与 DSH `0.3.0-rc.5` 的运行时要求一致，本包在 `package.json` 里声明同一范围；本次在 Node `v24.22.3` 上验证 |
+| DSH 核心 | 顶层 `engines.dsh`: `>=0.4.0-rc.1 <0.5.0-0` | 只支持 0.4 线且不低于 `0.4.0-rc.1`：接受 `0.4.0-rc.1`、后续 `0.4.0` 预发布（如 rc.2）、`0.4.0` 正式版及 `0.4.x`；本次只在 `0.4.0-rc.1` 上实测。低于 rc.1 的 `0.4.0` 预发布（alpha / beta / rc.0 等）、`0.3.x`、`0.5.0` 的预发布与正式版以及更高版本都不匹配 |
+| Node.js | `engines.node`: `^24.22.3` 或 `>=26.13.1` | 与 DSH `0.4.0-rc.1` 的运行时要求一致，本包在 `package.json` 里声明同一范围；本次在 Node `v24.22.3` 上验证 |
 | `@deepseek-ai/schemastery` | `peerDependencies: ^3.18.4`（也列在 `devDependencies`） | 配置使用 `.volatile()`，该 API 从 3.18.3 起提供。`index.js` 顶部是静态导入，依赖不满足时插件整个不加载，不会降级 |
 | 设置页客户端服务 | `dsh-client-locale`、`dsh-client-ui-settings` | 宿主缺少时设置行不会出现，且不会报错 |
 
-DSH 核心和插件市场只读取 `package.json` 顶层的 `engines.dsh`，并按 `semver.satisfies(version, range, { includePrerelease: true })` 判断。写在 `dsh.engines.dsh` 里不会被读取。当前范围是精确版本，避免把未验证的旧版本或未来预发布版本误判为兼容。
+DSH 核心和插件市场只读取 `package.json` 顶层的 `engines.dsh`，并按 `semver.satisfies(version, range, { includePrerelease: true })` 判断。写在 `dsh.engines.dsh` 里不会被读取。这个模式下 `>=0.4.0` 不匹配 `0.4.0-rc.1`（预发布低于同版本正式版），所以下界写作 `>=0.4.0-rc.1`；上界写作 `<0.5.0-0`，把兼容承诺限制在 0.4 线。当前接受 `0.4.0-rc.1`、后续 `0.4.0` 预发布、`0.4.0` 正式版与 `0.4.x`；拒绝所有低于 rc.1 的 `0.4.0` 预发布（alpha / beta / rc.0 等）、`0.3.x`，以及 `0.5.0` 的任何预发布与正式版及更高版本（如 `1.0.0`、`2.0.0`、`99.0.0`）。上界是必要的：插件固定保存已知事件表与线格式，不能对未验证的未来核心作兼容承诺。除 `0.4.0-rc.1` 外尚未逐一实测。
 
-升级到新的 DSH 核心时，先更新顶层的 `engines.dsh`，以及 `dsh.verifiedCoreVersion` 和 `dsh.verifiedCoreVersions`，然后针对新核心重跑全部验证。旧版本兼容不再保留。
+`dsh.verifiedCoreVersion` 与 `dsh.verifiedCoreVersions` 只列本次实测的 `0.4.0-rc.1`，检查脚本也固定用它做逐字节对账。升级到新的 DSH 核心时，按需调整顶层 `engines.dsh`，更新这两个字段并重跑全部验证；不要把未验证版本写进已验证字段。
 
 ## 本地接口与安全
 
@@ -170,11 +170,11 @@ DSH 核心和插件市场只读取 `package.json` 顶层的 `engines.dsh`，并�
 
 仓库没有构建步骤。`index.js` 是 Host 插件；`client.js` 直接通过 `window.__ModuleLoader__.load(...)` 注册设置页，不需要打包器。设置行只注册到 `settings.general.group.data.item`（order 91，紧跟内置上传行的 order 90）。控件全部自绘，语义色使用 `--dsw-alias-*` 主题变量；阴影和滑块等少量兜底仍使用固定 `rgba` / `#fff` 值。客户端不加载任何 Harness Client 包。
 
-以下检查中，`DSH_CORE_DIR` 指向隔离安装的 `0.3.0-rc.5` 核心根目录（其下应有 `node_modules/@deepseek-ai/dsh`）。请使用 DSH rc.5 支持的 Node（`^24.22.3` 或 `>=26.13.1`；本次实测 `v24.22.3`）。
+以下检查中，`DSH_CORE_DIR` 指向隔离安装的 `0.4.0-rc.1` 核心根目录（其下应有 `node_modules/@deepseek-ai/dsh`）。请使用 DSH `0.4.0-rc.1` 支持的 Node（`^24.22.3` 或 `>=26.13.1`；本次实测 `v24.22.3`）。
 
 ```bash
 # 一次运行全部套件，并核对 CHANGELOG 中的验证数字
-DSH_CORE_DIR=<rc.5-core-root> node tools/check-docs.mjs
+DSH_CORE_DIR=<0.4.0-rc.1-core-root> node tools/check-docs.mjs
 
 # 单独运行
 node tools/check-runtime.mjs
@@ -182,13 +182,13 @@ node tools/check-client.mjs
 node tools/check-envelope.mjs
 node tools/check-package.mjs
 node tools/check-version.mjs
-DSH_CORE_DIR=<rc.5-core-root> node tools/check-core-parity.mjs
-DSH_CORE_DIR=<rc.5-core-root> node tools/check-compat.mjs
+DSH_CORE_DIR=<0.4.0-rc.1-core-root> node tools/check-core-parity.mjs
+DSH_CORE_DIR=<0.4.0-rc.1-core-root> node tools/check-compat.mjs
 ```
 
 - `check-docs` 会跑完七个套件、检查内部文件没有被跟踪，并把实测数字与 CHANGELOG 的「验证工具一览」对照（分子、分母都要一致；表里若写死了 parity 的会话数或比对组数，也必须等于实测）；`DSH_CORE_DIR` 会传给子进程。
-- `check-core-parity` 是证明线格式与核心等价的检查：它从核心取出内置上传器的实现，运行核心自己的 `prepare()`，再与本插件的 `segment()` 比对同一批会话、进度、`maxBytes` 和显式 `environment`。差异数必须为 0。它支持 `--limit N`；空语料或找不到 rc.5 核心时退出码为 2。使用 `DSH_CORE_DIR` 时还会用核心真实的 `collectEnvironment` 对账插件生成的环境信息。
-- `check-compat` 用真实的 semver 检查顶层 `engines.dsh` 的精确范围、边界版本、已验证核心字段和客户端契约串；`verifiedCoreVersion` 与 `verifiedCoreVersions` 都必须只等于当前核心。找不到 semver 时退出码为 2，不会静默通过；当前核心不在支持范围或已验证字段不符时检查判为失败。可用 `DSH_SEMVER` 指定 semver 包目录。
+- `check-core-parity` 是证明线格式与核心等价的检查：它从核心取出内置上传器的实现，运行核心自己的 `prepare()`，再与本插件的 `segment()` 比对同一批会话、进度、`maxBytes` 和显式 `environment`。差异数必须为 0。它支持 `--limit N`；空语料或核心不是 `0.4.0-rc.1` 时退出码为 2。使用 `DSH_CORE_DIR` 时还会用核心真实的 `collectEnvironment` 对账插件生成的环境信息。
+- `check-compat` 用真实的 semver 检查顶层 `engines.dsh` 的范围声明（字面 `>=0.4.0-rc.1 <0.5.0-0`）、23 条范围边界、已验证核心字段和客户端契约串；`verifiedCoreVersion` 与 `verifiedCoreVersions` 都必须只等于当前核心。找不到 semver 时退出码为 2，不会静默通过；当前核心不在支持范围或已验证字段不符时检查判为失败。可用 `DSH_SEMVER` 指定 semver 包目录。
 - `check-envelope` 与本仓库的参考实现比对，只能防回归，不能证明与核心一致。它也支持 `--limit N`，零个会话时退出码为 2。
 - `check-package` 检查 `npm pack --dry-run` 的内容，确保该带的文件都带上、内部文件没有混进去。
 - `check-version` 检查 `package.json`、CHANGELOG 抬头与总表、当前提交上的 git 标签是否一致。

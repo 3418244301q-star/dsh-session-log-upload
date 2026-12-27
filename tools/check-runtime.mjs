@@ -1,5 +1,5 @@
 /**
- * 插件运行时验证（仅 DSH 0.3.0-rc.5）：
+ * 插件运行时验证（支持 DSH 0.4 线且 >=0.4.0-rc.1；当前验证核心 0.4.0-rc.1）：
  * mock fetch + mock ctx，覆盖上传/水位/结果码/串行队列/关闭与卸载/
  * environment/路由准入/配置回落与回归用例。
  *
@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { apply, __internals } from '../index.js';
+import { wireEvent as referenceWireEvent } from './reference/envelope.mjs';
 
+const EXPECTED_CORE = '0.4.0-rc.1';
 const results = [];
 function check(label, pass, detail = '') {
   results.push({ label, pass, detail });
@@ -24,7 +26,7 @@ const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-session-log-uploa
 const fixtureDshDir = path.join(fixtureRoot, 'node_modules', '@deepseek-ai', 'dsh');
 fs.mkdirSync(fixtureDshDir, { recursive: true });
 const fixtureAnchor = path.join(fixtureDshDir, 'package.json');
-fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.5' }));
+fs.writeFileSync(fixtureAnchor, JSON.stringify({ name: '@deepseek-ai/dsh', version: EXPECTED_CORE }));
 process.on('exit', () => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
 
 function makeSessionFromEvents({ id, events, isSeeded = false, inheritedEventCount }) {
@@ -250,18 +252,18 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   const version = __internals.resolveAppVersion({
     get: (name) => (name === 'profileContext' ? { installAnchor: fixtureAnchor } : undefined),
   });
-  check('appVersion resolves from profileContext.installAnchor', version === '0.3.0-rc.5', String(version));
+  check('appVersion resolves from profileContext.installAnchor', version === EXPECTED_CORE, String(version));
 
   const linuxEnv = __internals.buildEnvironment({
-    appVersion: '0.3.0-rc.5',
+    appVersion: EXPECTED_CORE,
     hostFacts: { osName: 'linux', osVersion: 'linux 6.1', appArch: 'x64' },
   });
   check('environment always carries the required core fields',
     JSON.stringify(Object.keys(linuxEnv)) === JSON.stringify(['appVersion', 'osName', 'osVersion', 'appArch'])
-      && linuxEnv.appVersion === '0.3.0-rc.5' && linuxEnv.osName === 'linux',
+      && linuxEnv.appVersion === EXPECTED_CORE && linuxEnv.osName === 'linux',
     JSON.stringify(linuxEnv));
   const winEnv = __internals.buildEnvironment({
-    appVersion: '0.3.0-rc.5',
+    appVersion: EXPECTED_CORE,
     hostFacts: {
       osName: 'windows', osVersion: '10.0.22631.2861', osVersionFull: '10.0.22631.2861',
       osBuild: '22631', osArch: 'x64', appArch: 'x64',
@@ -315,7 +317,7 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   check('payload is dsh_session_log v1', log?.version === 1 && log?.sessionFormatVersion === 4, `version=${log?.version}`);
   const env = log?.environment;
   check('real payload carries complete environment + otel execution facts',
-    env?.appVersion === '0.3.0-rc.5'
+    env?.appVersion === EXPECTED_CORE
       && env?.osName === (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform)
       && typeof env?.osVersion === 'string'
       && env?.appArch === process.arch
@@ -794,7 +796,7 @@ const statusRoute = (routes) => routes.find((route) => route.path === '/__dsh-se
   dispose();
 }
 
-/* 14) 路由与准入围栏（0.3.0-rc.5 只有 connection.admit） */
+/* 14) 路由与准入围栏（0.4.0-rc.1 的准入只走 connection.admit） */
 {
   // admit 拒绝
   {
@@ -1107,6 +1109,45 @@ for (const status of [201, 204]) {
       && result.json.failures === 0 && result.json.remaining === 2,
     JSON.stringify(result.json));
   dispose();
+}
+
+/* 23) 0.4.0-rc.1 新增已知事件：environment/change 不再按未知事件透传 surface 标记 */
+{
+  check('known event table includes environment/change', __internals.knownEventTypes.has('environment/change'));
+  const known = {
+    type: 'environment/change',
+    seq: 5,
+    time: 6,
+    data: { id: 'env-1' },
+    ignorable: true,
+    surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 },
+    sourceEventSeqs: [1, 2],
+  };
+  const knownWire = __internals.wireEvent(known);
+  check('known environment/change strips surfaceOp and sourceEventSeqs',
+    JSON.stringify(knownWire) === JSON.stringify({
+      seq: 5, time: 6, data: known.data, ignorable: true, type: 'environment/change',
+    }),
+    JSON.stringify(knownWire));
+  const unknown = {
+    type: 'vendor/example',
+    seq: 6,
+    time: 7,
+    data: { value: 1 },
+    ignorable: true,
+    surfaceOp: { op: 'replace', startSeq: 2, endSeq: 3 },
+    sourceEventSeqs: ['02', '03'],
+  };
+  const unknownWire = __internals.wireEvent(unknown);
+  check('unknown ignorable event preserves surface markers and raw string seqs',
+    JSON.stringify(unknownWire) === JSON.stringify({
+      seq: 6, time: 7, data: unknown.data, ignorable: true, type: 'vendor/example',
+      surfaceOp: unknown.surfaceOp, sourceEventSeqs: ['02', '03'],
+    }),
+    JSON.stringify(unknownWire));
+  check('unknown ignorable event wire shape matches reference implementation',
+    JSON.stringify(unknownWire) === JSON.stringify(referenceWireEvent(unknown)),
+    JSON.stringify(referenceWireEvent(unknown)));
 }
 
 const failed = results.filter((result) => !result.pass);
